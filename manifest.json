@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "本地书签整理器",
+  "version": "0.4.0",
+  "description": "在本地筛选、批量移动并撤销 Edge 原生书签。",
+  "permissions": [
+    "bookmarks",
+    "downloads",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "打开书签批量管理"
+  },
+  "options_page": "manager.html"
+}

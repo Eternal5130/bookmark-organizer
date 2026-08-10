@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>本地书签整理器</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <div class="brand-row">
+          <h1>书签整理器</h1>
+          <span class="local-badge">本地模式</span>
+        </div>
+        <p id="sync-status" class="muted">正在读取 Edge 收藏夹</p>
+      </div>
+      <div class="header-actions">
+        <button id="refresh-button" class="secondary" type="button">刷新</button>
+        <button id="backup-button" class="secondary" type="button">下载备份</button>
+        <button id="undo-button" class="warning" type="button" disabled>撤销上次操作</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="metrics" aria-label="书签概况">
+        <div><span id="bookmark-count" class="metric-value">-</span><span class="metric-label">书签</span></div>
+        <div><span id="folder-count" class="metric-value">-</span><span class="metric-label">目录</span></div>
+        <div><span id="selected-count" class="metric-value">0</span><span class="metric-label">已选择</span></div>
+        <div><span id="planned-count" class="metric-value">-</span><span class="metric-label">计划移动</span></div>
+      </section>
+
+      <nav class="tabs" aria-label="视图">
+        <button class="tab active" type="button" data-tab="batch" aria-selected="true">批量移动</button>
+        <button class="tab" type="button" data-tab="history" aria-selected="false">执行记录</button>
+      </nav>
+
+      <section id="batch-panel" class="tab-panel active">
+        <div class="tree-workspace">
+          <section class="tree-pane source-pane">
+            <div class="pane-header">
+              <div>
+                <h2>选择书签</h2>
+                <p id="batch-summary" class="muted">尚未选择书签</p>
+              </div>
+              <div class="toolbar-actions compact-actions">
+                <button id="expand-source-button" class="secondary" type="button">展开全部</button>
+                <button id="collapse-source-button" class="secondary" type="button">收起全部</button>
+              </div>
+            </div>
+            <div class="pane-filter">
+              <input id="source-search" type="search" placeholder="搜索标题、网址或目录">
+              <button id="select-filtered-button" class="secondary" type="button">选择搜索结果</button>
+              <button id="clear-selection-button" class="secondary" type="button">清除选择</button>
+            </div>
+            <div id="source-tree" class="check-tree" aria-label="书签选择树"></div>
+          </section>
+
+          <section class="tree-pane target-pane">
+            <div class="pane-header">
+              <div>
+                <h2>目标目录</h2>
+                <p id="target-summary" class="muted">尚未选择目标目录</p>
+              </div>
+              <div class="toolbar-actions compact-actions">
+                <button id="expand-target-button" class="secondary" type="button">展开全部</button>
+                <button id="collapse-target-button" class="secondary" type="button">收起全部</button>
+              </div>
+            </div>
+            <div class="pane-filter target-filter">
+              <input id="target-search" type="search" placeholder="搜索目标目录">
+              <button id="new-folder-toggle" class="secondary" type="button" disabled>新建子目录</button>
+            </div>
+            <form id="new-folder-form" class="manager-new-folder" hidden>
+              <input id="new-folder-name" type="text" maxlength="80" placeholder="目录名称" autocomplete="off">
+              <button class="primary" type="submit">创建</button>
+              <button id="cancel-new-folder" class="secondary" type="button">取消</button>
+            </form>
+            <div id="recent-targets" class="recent-targets" hidden></div>
+            <div id="target-tree" class="radio-tree" aria-label="目标目录树"></div>
+          </section>
+        </div>
+
+        <div class="batch-action-bar">
+          <div class="move-summary">
+            <strong id="move-selection-summary">已选择 0 条</strong>
+            <span>→</span>
+            <span id="move-target-summary">尚未选择目标目录</span>
+          </div>
+          <div class="batch-actions">
+            <div id="validation-message" class="validation-message">尚未预览</div>
+            <button id="preview-button" class="primary" type="button">预览移动</button>
+            <button id="execute-button" class="danger" type="button" disabled>执行批量移动</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="history-panel" class="tab-panel">
+        <div class="section-toolbar">
+          <h2>执行记录</h2>
+        </div>
+        <div id="history-view" class="history-view"></div>
+      </section>
+    </main>
+
+    <dialog id="confirm-dialog">
+      <form method="dialog">
+        <div class="dialog-header">
+          <h2>确认批量移动</h2>
+          <button class="close-button" value="cancel" aria-label="关闭" type="submit">×</button>
+        </div>
+        <div id="confirm-summary" class="confirm-summary"></div>
+        <div class="dialog-actions">
+          <button class="secondary" value="cancel" type="submit">取消</button>
+          <button id="confirm-execute-button" class="danger" value="confirm" type="submit">确认执行</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="manager.js"></script>
+  </body>
+</html>
