@@ -93,8 +93,33 @@ export function flattenBookmarks(tree) {
   return bookmarks;
 }
 
-// 只忽略几乎不可能改变页面内容的差异：协议、开头的 www.、末尾斜杠和 # 锚点。
-// 查询参数一律保留，避免把不同页面误判成同一条。
+// 只出现在跟踪场景、不影响页面内容的参数。这里保持克制：像 id / p / t / from 这种
+// 在不同站点含义不同，一律不动，免得把两个真正不同的页面并成一条。
+const TRACKING_PARAMS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "utm_id",
+  "spm",
+  "share_token",
+  "fbclid",
+  "gclid",
+  "msclkid",
+  "hmsr",
+  "ocid",
+  "aldtype",
+  "via",
+  "ref_src",
+  "ref_url",
+  "scene",
+  "srcid",
+  "_ga"
+]);
+
+// 忽略几乎不可能改变页面内容的差异：协议、开头的 www.、末尾斜杠、# 锚点、
+// 跟踪参数以及查询参数的书写顺序。其余查询参数和路径大小写一律保留。
 export function normalizeUrl(value) {
   const raw = String(value ?? "").trim();
   let parsed;
@@ -108,34 +133,220 @@ export function normalizeUrl(value) {
   }
   const host = parsed.host.toLowerCase().replace(/^www\./, "");
   const path = parsed.pathname.replace(/\/+$/, "");
-  return `${host}${path}${parsed.search}`;
+
+  const params = [...parsed.searchParams].filter(([key]) => !TRACKING_PARAMS.has(key.toLowerCase()));
+  params.sort(([leftKey, leftValue], [rightKey, rightValue]) => leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue));
+  const search = params.length ? `?${params.map(([key, val]) => `${key}=${val}`).join("&")}` : "";
+
+  return `${host}${path}${search}`;
 }
 
-export function findDuplicateBookmarks(tree) {
-  const groups = new Map();
-  for (const record of flattenBookmarks(tree)) {
-    const key = normalizeUrl(record.node.url);
+// 这些站点的路径第二段就是项目名，比域名更能代表「这是哪个东西」。
+const REPO_HOSTS = new Set(["github.com", "gitee.com", "gitlab.com", "bitbucket.org"]);
+
+// 取注册域主体时需要跳过的复合后缀。前半是国家代码域，后半是把用户名放在
+// 子域上的托管平台——不列出来的话 16 个 *.github.io 会全部归成 github 一组。
+// 没有引入完整 PSL：那是几百 KB 的数据，而这里只需覆盖个人书签里的常见情况。
+const COMPOUND_SUFFIXES = new Set([
+  "com.cn",
+  "net.cn",
+  "org.cn",
+  "gov.cn",
+  "edu.cn",
+  "co.uk",
+  "org.uk",
+  "com.tw",
+  "co.jp",
+  "com.hk",
+  "github.io",
+  "gitee.io",
+  "gitlab.io",
+  "pages.dev",
+  "workers.dev",
+  "vercel.app",
+  "netlify.app",
+  "hf.space",
+  "koyeb.app",
+  "glitch.me",
+  "onrender.com",
+  "eu.org"
+]);
+
+// 太短的词区分度不够，撞在一起全是噪音。这条同时顺手解决了 docs.qq.com /
+// mp.weixin.qq.com 这类：主体是 qq，两个字符，直接出局。
+const MIN_TOKEN_LENGTH = 4;
+
+// 一个书签的「身份词」：能代表它指向哪个项目或哪个站的短标识。
+// 仓库站取仓库名，其余取注册域主体。于是 github.com/localsend/localsend 和
+// localsend.org 都得到 localsend，civitai.com 和 civitai.red 都得到 civitai，
+// 而几百条 GitHub 链接因为按仓库名取词，不会挤成同一组。
+export function identityToken(value) {
+  let parsed;
+  try {
+    parsed = new URL(String(value ?? "").trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  let token = null;
+
+  if (REPO_HOSTS.has(host)) {
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length >= 2) {
+      token = segments[1].toLowerCase().replace(/\.git$/, "");
+    }
+  }
+
+  if (!token) {
+    const parts = host.split(".");
+    if (parts.length >= 3 && COMPOUND_SUFFIXES.has(parts.slice(-2).join("."))) {
+      token = parts[parts.length - 3];
+    } else if (parts.length >= 2) {
+      token = parts[parts.length - 2];
+    }
+  }
+
+  return token && token.length >= MIN_TOKEN_LENGTH ? token : null;
+}
+
+// 网页标题里带的站点后缀，比对之前先剥掉：同一个项目在 GitHub 上抓到的标题
+// 可能带 “· GitHub”，从别处抓到的则没有。
+const TITLE_SUFFIXES = [
+  /[\s·|\-–—]+github\s*$/i,
+  /[_\s-]*哔哩哔哩[_\s-]*bilibili\s*$/i,
+  /[\s|\-–—]+哔哩哔哩\s*$/,
+  /[\s|\-–—]+掘金\s*$/,
+  /[\s|\-–—]*csdn博客\s*$/i,
+  /[\s|\-–—]+博客园\s*$/,
+  /[\s|\-–—]+知乎\s*$/
+];
+
+const MIN_TITLE_LENGTH = 4;
+
+// 归一化标题，用来发现「换了域名但还是同一个站」。去掉站点后缀、大小写、
+// 空白和标点之后，“PikPak介绍 | …” 和 “PikPak 介绍 | …” 就相等了。
+export function normalizeTitle(value) {
+  let text = String(value ?? "").normalize("NFKC").trim();
+  for (const suffix of TITLE_SUFFIXES) {
+    text = text.replace(suffix, "");
+  }
+  text = text
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/[|｜·・,，.。:：;；!！?？'"“”‘’()（）\[\]【】<>《》\-–—_~、/\\]/g, "");
+  return text.length >= MIN_TITLE_LENGTH ? text : "";
+}
+
+const RULE_ORDER = ["url", "title", "identity"];
+// 超过这个条数的组一律默认折叠。identity 会把 bilibili、juejin 这类平台聚出几十条；
+// title 的前缀合并遇到「GitHub - xxx」这种共同开头时能滚到两百多条。都是展开了没法看
+// 的量，先收起来，需要的时候再点开。
+const COLLAPSE_THRESHOLD = 5;
+
+function groupByKey(records, keyOf) {
+  const buckets = new Map();
+  for (const record of records) {
+    const key = keyOf(record);
     if (!key) {
       continue;
     }
-    const bucket = groups.get(key);
+    const bucket = buckets.get(key);
     if (bucket) {
       bucket.push(record);
     } else {
-      groups.set(key, [record]);
+      buckets.set(key, [record]);
+    }
+  }
+  return buckets;
+}
+
+// 标题分组：先按归一化标题精确分桶，再把「一个是另一个前缀」的桶并起来。
+// 排序后前缀一定和它的扩展相邻，所以扫一遍相邻游程就够，不需要两两比较。
+// 桶的 key 都来自 normalizeTitle，长度下限由它保证，这里不用再挡一次。
+function groupByTitle(records) {
+  const buckets = groupByKey(records, (record) => normalizeTitle(record.node.title));
+  const keys = [...buckets.keys()].sort();
+  const mergedInto = new Map();
+
+  const resolve = (key) => {
+    let current = key;
+    while (mergedInto.has(current)) {
+      current = mergedInto.get(current);
+    }
+    return current;
+  };
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const base = keys[i];
+    // 共同开头很短的时候这里会滚很大（「GitHub - xxx」就是这么并成两百多条的）。
+    // 组太大交给折叠去处理，不在这里加门槛——门槛定多少都会误伤真正的前缀重复。
+    for (let j = i + 1; j < keys.length && keys[j].startsWith(base); j += 1) {
+      const target = resolve(base);
+      const source = resolve(keys[j]);
+      if (target !== source) {
+        mergedInto.set(source, target);
+      }
     }
   }
 
-  const duplicates = [];
-  for (const [key, records] of groups) {
-    if (records.length < 2) {
-      continue;
+  const merged = new Map();
+  for (const [key, bucket] of buckets) {
+    const root = resolve(key);
+    const existing = merged.get(root);
+    if (existing) {
+      existing.push(...bucket);
+    } else {
+      merged.set(root, [...bucket]);
     }
-    // 保留最早添加的那条，其余算多余副本。
-    const sorted = [...records].sort((left, right) => (left.node.dateAdded ?? 0) - (right.node.dateAdded ?? 0));
-    duplicates.push({ key, keeper: sorted[0], extras: sorted.slice(1) });
   }
-  return duplicates.sort((left, right) => right.extras.length - left.extras.length || left.key.localeCompare(right.key));
+  return merged;
+}
+
+// 三条规则并行出组，都只是「值得看一眼」的线索，不是判定。
+// url 最硬，identity 最松，按这个顺序接受；成员完全相同的组只保留最硬的那条规则，
+// 免得同一批书签在页面上出现两三次。成员不完全相同的组都留着——多出来的那几条
+// 本身就是信息。
+export function findDuplicateBookmarks(tree) {
+  const records = flattenBookmarks(tree);
+  const byRule = {
+    url: groupByKey(records, (record) => normalizeUrl(record.node.url)),
+    title: groupByTitle(records),
+    identity: groupByKey(records, (record) => identityToken(record.node.url))
+  };
+
+  const accepted = [];
+  const seenSignatures = new Set();
+
+  for (const rule of RULE_ORDER) {
+    const groups = [];
+    for (const [key, bucket] of byRule[rule]) {
+      if (bucket.length < 2) {
+        continue;
+      }
+      const ids = bucket.map((record) => record.node.id).sort();
+      const signature = ids.join("");
+      if (seenSignatures.has(signature)) {
+        continue;
+      }
+      seenSignatures.add(signature);
+
+      const sorted = [...bucket].sort((left, right) => (left.node.dateAdded ?? 0) - (right.node.dateAdded ?? 0));
+      groups.push({
+        rule,
+        key,
+        records: sorted,
+        collapsed: sorted.length > COLLAPSE_THRESHOLD
+      });
+    }
+    groups.sort((left, right) => right.records.length - left.records.length || left.key.localeCompare(right.key));
+    accepted.push(...groups);
+  }
+
+  return accepted;
 }
 
 // 事务按从新到旧排列。撤销只允许从栈顶开始：更新的事务必须先撤销干净，

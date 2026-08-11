@@ -7,6 +7,8 @@ import {
   findFolder,
   findUndoTarget,
   flattenBookmarks,
+  identityToken,
+  normalizeTitle,
   normalizeUrl,
   orderOperationsForRollback,
   planBookmarkMoves,
@@ -124,6 +126,121 @@ test("keeps query strings and path case so different pages stay distinct", () =>
   assert.equal(normalizeUrl(undefined), "");
 });
 
+test("strips tracking parameters and normalizes parameter order", () => {
+  assert.equal(normalizeUrl("https://juejin.cn/post/123?share_token=abc"), "juejin.cn/post/123");
+  assert.equal(normalizeUrl("https://x.com/p?utm_source=a&utm_medium=b&id=7"), "x.com/p?id=7");
+  assert.equal(normalizeUrl("https://x.com/p?b=2&a=1"), normalizeUrl("https://x.com/p?a=1&b=2"));
+  // 查询串会经过 searchParams 重建，顺带把百分号编码解开——编码差异不再造成误判。
+  assert.equal(normalizeUrl("https://x.com/s?q=%E4%B8%AD"), "x.com/s?q=中");
+});
+
+test("derives an identity token from repo name or registrable domain", () => {
+  assert.equal(identityToken("https://github.com/localsend/localsend"), "localsend");
+  assert.equal(identityToken("https://localsend.org/zh-CN"), "localsend");
+  assert.equal(identityToken("https://github.com/ZGGSONG/STranslate"), "stranslate");
+  assert.equal(identityToken("https://github.com/STranslate/STranslate"), "stranslate");
+  assert.equal(identityToken("https://gitee.com/dotnetchina/SmartSQL.git"), "smartsql");
+  assert.equal(identityToken("https://civitai.com/"), "civitai");
+  assert.equal(identityToken("https://civitai.red/"), "civitai");
+});
+
+test("identity token skips compound suffixes and low-signal hosts", () => {
+  assert.equal(identityToken("https://www.kaspersky.com.cn/free-antivirus"), "kaspersky");
+  // 用户名在子域上的托管平台，否则所有 *.github.io 会挤成一个 github 组。
+  assert.equal(identityToken("https://xiangjianan.github.io/lks/"), "xiangjianan");
+  assert.equal(identityToken("https://ip-geoaddress-generator.pages.dev/"), "ip-geoaddress-generator");
+  // 主体太短的一律丢弃，顺带解决 docs.qq.com / mp.weixin.qq.com 这一票。
+  assert.equal(identityToken("https://docs.qq.com/doc/DV1d1T1VSYkFVbEpp"), null);
+  assert.equal(identityToken("https://mp.weixin.qq.com/s/abc"), null);
+  assert.equal(identityToken("javascript:void(0)"), null);
+  assert.equal(identityToken("not a url"), null);
+});
+
+test("normalizes titles by stripping site suffixes, case and punctuation", () => {
+  assert.equal(
+    normalizeTitle("GitHub - Comfy-Org/ComfyUI: 最强大的图形界面 · GitHub"),
+    normalizeTitle("GitHub - Comfy-Org/ComfyUI: 最强大的图形界面")
+  );
+  // 同一个站换了域名，标题只差一个空格。
+  assert.equal(
+    normalizeTitle("PikPak介绍 | PikPak - 极速秒存的私密云盘"),
+    normalizeTitle("PikPak 介绍 | PikPak - 极速秒存的私密云盘")
+  );
+  assert.equal(normalizeTitle("熊猫磁力最新地址发布页"), normalizeTitle("熊猫磁力最新地址发布页"));
+  assert.equal(normalizeTitle("短"), "", "太短的标题不参与分组");
+  assert.equal(normalizeTitle(undefined), "");
+});
+
+test("groups bookmarks that share an identity token across domains", () => {
+  const tree = [folder("0", "", [folder("1", "收藏夹栏", [
+    bookmark("10", "Civitai | Stable Diffusion models", "https://civitai.com/", 100),
+    bookmark("11", "Civitai | Discover and Create AI Art", "https://civitai.red/", 200),
+    bookmark("12", "别的站", "https://unrelated-site.example/", 300)
+  ])], undefined)];
+
+  const groups = findDuplicateBookmarks(tree);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].rule, "identity");
+  assert.equal(groups[0].key, "civitai");
+  assert.deepEqual(groups[0].records.map((record) => record.node.id), ["10", "11"]);
+  assert.equal(groups[0].collapsed, false);
+});
+
+test("groups titles where one is a prefix of the other", () => {
+  const tree = [folder("0", "", [folder("1", "收藏夹栏", [
+    bookmark("10", "Chub", "https://chub.ai/search", 100),
+    bookmark("11", "Chub - * with tags", "https://characterhub.org/?search=", 200)
+  ])], undefined)];
+
+  const groups = findDuplicateBookmarks(tree);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].rule, "title");
+  assert.deepEqual(groups[0].records.map((record) => record.node.id), ["10", "11"]);
+});
+
+test("keeps only the hardest rule when two rules produce the same member set", () => {
+  const tree = [folder("0", "", [folder("1", "收藏夹栏", [
+    bookmark("10", "同一页", "https://example.com/docs", 100),
+    bookmark("11", "同一页的另一份", "https://www.example.com/docs/", 200)
+  ])], undefined)];
+
+  // url 和 identity 会得到同一对书签，只应保留 url 这条更硬的规则。
+  const groups = findDuplicateBookmarks(tree);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].rule, "url");
+});
+
+test("collapses any oversized group regardless of which rule found it", () => {
+  const many = Array.from({ length: 7 }, (_, position) =>
+    bookmark(String(20 + position), `页${position}`, `https://platform.example/p${position}`, 100 + position)
+  );
+  const few = Array.from({ length: 3 }, (_, position) =>
+    bookmark(String(40 + position), `条${position}`, `https://meowvps.example/t${position}`, 100 + position)
+  );
+  // 标题前缀合并很容易滚很大。真实书签里有一条标题就叫「GitHub」，其余几百条以
+  // 「GitHub - 」开头，全被那条裸标题当种子并进了同一组。这里照着复现：只有存在
+  // 一条恰好等于公共前缀的标题，合并才会发生——彼此并列的兄弟标题是不会互相并的。
+  const sharedPrefix = [
+    bookmark("60", "公共前缀标题", "https://site0.example/", 100),
+    ...Array.from({ length: 5 }, (_, position) =>
+      bookmark(String(61 + position), `公共前缀标题 第${position}篇`, `https://site${position + 1}.example/`, 101 + position)
+    )
+  ];
+  const tree = [folder("0", "", [folder("1", "收藏夹栏", [...many, ...few, ...sharedPrefix])], undefined)];
+
+  const groups = findDuplicateBookmarks(tree);
+  const platform = groups.find((group) => group.rule === "identity" && group.key === "platform");
+  const small = groups.find((group) => group.rule === "identity" && group.key === "meowvps");
+  const byTitle = groups.find((group) => group.rule === "title");
+
+  assert.equal(platform.records.length, 7);
+  assert.equal(platform.collapsed, true);
+  assert.equal(small.records.length, 3);
+  assert.equal(small.collapsed, false);
+  assert.equal(byTitle.records.length, 6);
+  assert.equal(byTitle.collapsed, true, "标题组超过 5 条同样折叠");
+});
+
 test("groups duplicates by normalized url and keeps the oldest copy", () => {
   const tree = [folder("0", "", [folder("1", "收藏夹栏", [
     folder("2", "A", [
@@ -138,9 +255,10 @@ test("groups duplicates by normalized url and keeps the oldest copy", () => {
 
   const groups = findDuplicateBookmarks(tree);
   assert.equal(groups.length, 1, "只有一组重复");
+  assert.equal(groups[0].rule, "url");
   assert.equal(groups[0].key, "example.com/docs");
-  assert.equal(groups[0].keeper.node.id, "10", "保留 dateAdded 最早的一条");
-  assert.deepEqual(groups[0].extras.map((record) => record.node.id), ["13", "12"]);
+  assert.equal(groups[0].records[0].node.id, "10", "最早添加的排在最前");
+  assert.deepEqual(groups[0].records.map((record) => record.node.id), ["10", "13", "12"]);
 });
 
 test("reports no duplicates when every url is distinct", () => {

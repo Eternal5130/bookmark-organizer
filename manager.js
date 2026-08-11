@@ -43,7 +43,6 @@ const elements = {
   notices: document.querySelector("#notices"),
   duplicateView: document.querySelector("#duplicate-view"),
   duplicateSummary: document.querySelector("#duplicate-summary"),
-  selectDuplicatesButton: document.querySelector("#select-duplicates-button"),
   refreshButton: document.querySelector("#refresh-button"),
   backupButton: document.querySelector("#backup-button"),
   undoButton: document.querySelector("#undo-button"),
@@ -79,6 +78,7 @@ const state = {
   history: [],
   transactions: [],
   duplicates: [],
+  expandedDuplicateKeys: new Set(),
   stale: false,
   ignoreChangesUntil: 0,
   busy: false,
@@ -149,7 +149,6 @@ function setBusy(busy, statusText) {
   updateUndoButton();
   updateSummaries();
   renderHistory();
-  renderDuplicates();
   renderNotices();
   if (!busy && state.tree) {
     renderSourceTree();
@@ -738,83 +737,138 @@ async function dismissInterrupted() {
   renderNotices();
 }
 
+const DUPLICATE_RULE_LABELS = {
+  url: "网址相同",
+  title: "标题相同",
+  identity: "同一项目或站点"
+};
+
+// 折叠的原因随规则不同，说清楚是哪种，免得对着一个两百条的组猜它为什么在这。
+const DUPLICATE_COLLAPSE_HINTS = {
+  title: "标题开头相同",
+  identity: "可能是平台站点"
+};
+
+// 书签的 url 是外部数据，可能是 javascript: 之类的东西。只有普通网页才渲染成
+// 可点的链接，其余降级成纯文本，免得在扩展页里点一下就执行了。
+function isOpenableUrl(url) {
+  try {
+    const protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function renderDuplicateRow(record, isEarliest) {
+  const url = record.node.url ?? "";
+  const openable = isOpenableUrl(url);
+  const row = document.createElement(openable ? "a" : "div");
+  row.className = `duplicate-row${openable ? "" : " inert"}`;
+  if (openable) {
+    row.href = url;
+    row.target = "_blank";
+    row.rel = "noopener noreferrer";
+  }
+
+  const tag = document.createElement("span");
+  tag.className = "duplicate-tag";
+  tag.textContent = isEarliest ? "最早" : "";
+
+  const title = document.createElement("span");
+  title.className = "tree-title";
+  title.textContent = record.node.title || url;
+  title.title = record.node.title || url;
+
+  // 判断是不是重复主要靠看网址，所以直接摊开，不藏在 tooltip 里。
+  const link = document.createElement("span");
+  link.className = "duplicate-url";
+  link.textContent = url;
+  link.title = url;
+
+  const path = document.createElement("span");
+  path.className = "tree-meta";
+  path.textContent = record.folderPath;
+  path.title = record.folderPath;
+
+  row.append(tag, title, link, path);
+  return row;
+}
+
 function renderDuplicates() {
   const groups = state.duplicates;
-  const extras = groups.reduce((total, group) => total + group.extras.length, 0);
+  const involved = new Set(groups.flatMap((group) => group.records.map((record) => record.node.id))).size;
   elements.duplicateSummary.textContent = groups.length
-    ? `${groups.length} 组重复 · 共 ${extras} 条多余副本 · 每组保留最早添加的一条`
-    : "没有发现重复书签（按规范化网址比对，忽略 http/https、www.、末尾斜杠和 # 锚点）";
-  elements.selectDuplicatesButton.disabled = state.busy || extras === 0;
+    ? `${groups.length} 组 · 涉及 ${involved} 条书签`
+    : "没有发现可疑分组";
 
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "没有发现重复书签";
+    empty.textContent = "没有发现可疑分组";
     elements.duplicateView.replaceChildren(empty);
     return;
   }
 
   const fragment = document.createDocumentFragment();
   for (const group of groups) {
+    const groupKey = `${group.rule}:${group.key}`;
+    const expanded = !group.collapsed || state.expandedDuplicateKeys.has(groupKey);
+
     const block = document.createElement("div");
     block.className = "duplicate-group";
+
     const head = document.createElement("div");
     head.className = "duplicate-head";
+
+    const rule = document.createElement("span");
+    rule.className = `duplicate-rule rule-${group.rule}`;
+    rule.textContent = DUPLICATE_RULE_LABELS[group.rule];
+
     const key = document.createElement("span");
     key.className = "duplicate-key";
     key.textContent = group.key;
-    key.title = group.keeper.node.url;
+    key.title = group.key;
+
     const count = document.createElement("span");
     count.className = "tree-meta";
-    count.textContent = `${group.extras.length + 1} 条`;
-    const select = document.createElement("button");
-    select.type = "button";
-    select.className = "secondary";
-    select.textContent = "选中副本";
-    select.disabled = state.busy;
-    select.addEventListener("click", () => selectDuplicateExtras([group]));
-    head.append(key, count, select);
+    count.textContent = `${group.records.length} 条`;
+
+    head.append(rule, key, count);
+
+    if (group.collapsed) {
+      const hint = DUPLICATE_COLLAPSE_HINTS[group.rule];
+      if (hint) {
+        const note = document.createElement("span");
+        note.className = "duplicate-platform-hint";
+        note.textContent = hint;
+        head.append(note);
+      }
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "secondary";
+      toggle.textContent = expanded ? "收起" : "展开";
+      toggle.addEventListener("click", () => {
+        if (state.expandedDuplicateKeys.has(groupKey)) {
+          state.expandedDuplicateKeys.delete(groupKey);
+        } else {
+          state.expandedDuplicateKeys.add(groupKey);
+        }
+        renderDuplicates();
+      });
+      head.append(hint, toggle);
+    }
+
     block.append(head);
 
-    for (const [position, record] of [group.keeper, ...group.extras].entries()) {
-      const row = document.createElement("div");
-      row.className = `duplicate-row${position === 0 ? " keeper" : ""}`;
-      const tag = document.createElement("span");
-      tag.className = "duplicate-tag";
-      tag.textContent = position === 0 ? "保留" : "副本";
-      const title = document.createElement("span");
-      title.className = "tree-title";
-      title.textContent = record.node.title || record.node.url;
-      title.title = record.node.url;
-      const path = document.createElement("span");
-      path.className = "tree-meta";
-      path.textContent = record.folderPath;
-      path.title = record.folderPath;
-      row.append(tag, title, path);
-      block.append(row);
+    if (expanded) {
+      for (const [position, record] of group.records.entries()) {
+        block.append(renderDuplicateRow(record, position === 0));
+      }
     }
     fragment.append(block);
   }
   elements.duplicateView.replaceChildren(fragment);
-}
-
-function selectDuplicateExtras(groups) {
-  if (state.busy) {
-    return;
-  }
-  let added = 0;
-  for (const group of groups) {
-    for (const record of group.extras) {
-      if (!state.selectedIds.has(record.node.id)) {
-        state.selectedIds.add(record.node.id);
-        added += 1;
-      }
-    }
-  }
-  invalidatePlan();
-  renderSourceTree();
-  activateTab("batch");
-  showToast(added ? `已选中 ${added} 条多余副本，去「批量移动」挑目标目录` : "这些副本已经在选择里了");
 }
 
 async function refreshBookmarks({ invalidate = true, targetId = state.selectedTargetId } = {}) {
@@ -1192,7 +1246,6 @@ function bindEvents() {
   });
   elements.undoButton.addEventListener("click", undoLastTransaction);
   elements.clearHistoryButton.addEventListener("click", clearHistory);
-  elements.selectDuplicatesButton.addEventListener("click", () => selectDuplicateExtras(state.duplicates));
 }
 
 // 0.4.0 只存单条 lastTransaction，这里升级成最多 5 条的撤销栈。
