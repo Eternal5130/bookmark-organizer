@@ -36,6 +36,8 @@ const elements = {
   executeButton: document.querySelector("#execute-button"),
   validationMessage: document.querySelector("#validation-message"),
   historyView: document.querySelector("#history-view"),
+  historySummary: document.querySelector("#history-summary"),
+  clearHistoryButton: document.querySelector("#clear-history-button"),
   refreshButton: document.querySelector("#refresh-button"),
   backupButton: document.querySelector("#backup-button"),
   undoButton: document.querySelector("#undo-button"),
@@ -44,6 +46,8 @@ const elements = {
   confirmExecuteButton: document.querySelector("#confirm-execute-button"),
   toast: document.querySelector("#toast")
 };
+
+const HISTORY_LIMIT = 30;
 
 const state = {
   tree: null,
@@ -109,6 +113,7 @@ function setBusy(busy, statusText) {
   }
   updateUndoButton();
   updateSummaries();
+  renderHistory();
   if (!busy && state.tree) {
     renderSourceTree();
     renderTargetTree();
@@ -460,6 +465,10 @@ const historyLabels = {
 };
 
 function renderHistory() {
+  elements.historySummary.textContent = state.history.length
+    ? `共 ${state.history.length} 条记录 · 最多保留 ${HISTORY_LIMIT} 条`
+    : "批量移动、回滚和撤销完成后会在此留下记录";
+  elements.clearHistoryButton.disabled = state.busy || state.history.length === 0;
   if (!state.history.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -480,10 +489,55 @@ function renderHistory() {
     const detail = document.createElement("div");
     detail.className = "history-detail";
     detail.textContent = `${entry.bookmarks} 条书签${entry.detail ? `；${entry.detail}` : ""}`;
-    row.append(time, status, detail);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary history-delete";
+    remove.textContent = "删除";
+    remove.disabled = state.busy;
+    remove.setAttribute("aria-label", `删除 ${time.textContent} 的执行记录`);
+    remove.addEventListener("click", () => deleteHistoryEntry(entry));
+    row.append(time, status, detail, remove);
     fragment.append(row);
   }
   elements.historyView.replaceChildren(fragment);
+}
+
+async function saveHistory() {
+  await chrome.storage.local.set({ history: state.history });
+  renderHistory();
+}
+
+async function replaceHistory(nextHistory, successMessage) {
+  const previous = state.history;
+  state.history = nextHistory;
+  try {
+    await saveHistory();
+    showToast(successMessage);
+  } catch (error) {
+    state.history = previous;
+    renderHistory();
+    showToast(`清理失败：${error.message}`, "error");
+  }
+}
+
+async function deleteHistoryEntry(entry) {
+  if (state.busy) {
+    return;
+  }
+  await replaceHistory(
+    state.history.filter((item) => item !== entry),
+    "已删除 1 条执行记录"
+  );
+}
+
+async function clearHistory() {
+  if (state.busy || !state.history.length) {
+    return;
+  }
+  if (!window.confirm(`清空全部 ${state.history.length} 条执行记录？记录仅供追溯，清空不影响“撤销上次操作”。`)) {
+    return;
+  }
+  await replaceHistory([], "已清空执行记录");
 }
 
 async function refreshBookmarks({ invalidate = true, targetId = state.selectedTargetId } = {}) {
@@ -578,9 +632,8 @@ async function appendHistory(transaction, detail = "") {
     bookmarks: transaction.totals?.bookmarks ?? transaction.operations.filter((operation) => operation.moved).length,
     detail
   };
-  state.history = [entry, ...state.history].slice(0, 30);
-  await chrome.storage.local.set({ history: state.history });
-  renderHistory();
+  state.history = [entry, ...state.history].slice(0, HISTORY_LIMIT);
+  await saveHistory();
 }
 
 async function rollbackTransaction(transaction) {
@@ -826,6 +879,7 @@ function bindEvents() {
     }
   });
   elements.undoButton.addEventListener("click", undoLastTransaction);
+  elements.clearHistoryButton.addEventListener("click", clearHistory);
 }
 
 async function init() {

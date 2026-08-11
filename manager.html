@@ -97,7 +97,13 @@
 
       <section id="history-panel" class="tab-panel">
         <div class="section-toolbar">
-          <h2>执行记录</h2>
+          <div>
+            <h2>执行记录</h2>
+            <p id="history-summary" class="muted">批量移动、回滚和撤销完成后会在此留下记录</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="clear-history-button" class="secondary" type="button" disabled>清空全部</button>
+          </div>
         </div>
         <div id="history-view" class="history-view"></div>
       </section>
