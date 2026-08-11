@@ -23,6 +23,8 @@
     </header>
 
     <main>
+      <div id="notices" class="notices" hidden></div>
+
       <section class="metrics" aria-label="书签概况">
         <div><span id="bookmark-count" class="metric-value">-</span><span class="metric-label">书签</span></div>
         <div><span id="folder-count" class="metric-value">-</span><span class="metric-label">目录</span></div>
@@ -32,6 +34,7 @@
 
       <nav class="tabs" aria-label="视图">
         <button class="tab active" type="button" data-tab="batch" aria-selected="true">批量移动</button>
+        <button class="tab" type="button" data-tab="duplicates" aria-selected="false">重复书签</button>
         <button class="tab" type="button" data-tab="history" aria-selected="false">执行记录</button>
       </nav>
 
@@ -93,6 +96,19 @@
             <button id="execute-button" class="danger" type="button" disabled>执行批量移动</button>
           </div>
         </div>
+      </section>
+
+      <section id="duplicates-panel" class="tab-panel">
+        <div class="section-toolbar">
+          <div>
+            <h2>重复书签</h2>
+            <p id="duplicate-summary" class="muted">按规范化后的网址比对，忽略 http/https、www.、末尾斜杠和 # 锚点</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="select-duplicates-button" class="secondary" type="button" disabled>选中全部多余副本</button>
+          </div>
+        </div>
+        <div id="duplicate-view" class="duplicate-view" aria-label="重复书签分组"></div>
       </section>
 
       <section id="history-panel" class="tab-panel">

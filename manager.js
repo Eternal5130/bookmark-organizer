@@ -1,6 +1,8 @@
 import {
   buildFolderIndex,
   countDescendants,
+  findDuplicateBookmarks,
+  findUndoTarget,
   flattenBookmarks,
   orderOperationsForRollback,
   planBookmarkMoves,
@@ -38,6 +40,10 @@ const elements = {
   historyView: document.querySelector("#history-view"),
   historySummary: document.querySelector("#history-summary"),
   clearHistoryButton: document.querySelector("#clear-history-button"),
+  notices: document.querySelector("#notices"),
+  duplicateView: document.querySelector("#duplicate-view"),
+  duplicateSummary: document.querySelector("#duplicate-summary"),
+  selectDuplicatesButton: document.querySelector("#select-duplicates-button"),
   refreshButton: document.querySelector("#refresh-button"),
   backupButton: document.querySelector("#backup-button"),
   undoButton: document.querySelector("#undo-button"),
@@ -48,6 +54,14 @@ const elements = {
 };
 
 const HISTORY_LIMIT = 30;
+const TRANSACTION_LIMIT = 5;
+// 执行期间每隔这么多条落一次盘。中断后的恢复会用书签的实际位置校正标记，
+// 所以这里不需要逐条写，避免大批量移动时被 storage 写入拖慢。
+const PERSIST_EVERY = 25;
+const SEARCH_DEBOUNCE_MS = 140;
+const SELECTION_SAVE_DEBOUNCE_MS = 400;
+// 自己引发的书签事件会晚于 setBusy(false) 到达，留一个短窗口避免误报「外部改动」。
+const SELF_CHANGE_GRACE_MS = 800;
 
 const state = {
   tree: null,
@@ -63,10 +77,22 @@ const state = {
   initializedExpansion: false,
   plan: null,
   history: [],
-  transaction: null,
+  transactions: [],
+  duplicates: [],
+  stale: false,
+  ignoreChangesUntil: 0,
   busy: false,
-  toastTimer: null
+  toastTimer: null,
+  selectionSaveTimer: null
 };
+
+function debounce(callback, delay) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => callback(...args), delay);
+  };
+}
 
 function showToast(message, type = "normal") {
   clearTimeout(state.toastTimer);
@@ -78,12 +104,18 @@ function showToast(message, type = "normal") {
 }
 
 function folderRecord(folderId) {
-  return state.index?.folders.find((folder) => folder.node.id === folderId) ?? null;
+  return state.index?.recordById.get(folderId) ?? null;
 }
 
 function selectedTarget() {
   return folderRecord(state.selectedTargetId);
 }
+
+const persistSelection = debounce(() => {
+  chrome.storage.local
+    .set({ batchSelectedIds: [...state.selectedIds], batchTargetId: state.selectedTargetId })
+    .catch(() => {});
+}, SELECTION_SAVE_DEBOUNCE_MS);
 
 function setBusy(busy, statusText) {
   state.busy = busy;
@@ -111,9 +143,14 @@ function setBusy(busy, statusText) {
   for (const input of document.querySelectorAll(".tree-workspace input")) {
     input.disabled = busy;
   }
+  if (!busy) {
+    state.ignoreChangesUntil = Date.now() + SELF_CHANGE_GRACE_MS;
+  }
   updateUndoButton();
   updateSummaries();
   renderHistory();
+  renderDuplicates();
+  renderNotices();
   if (!busy && state.tree) {
     renderSourceTree();
     renderTargetTree();
@@ -123,8 +160,16 @@ function setBusy(busy, statusText) {
   }
 }
 
+function undoTarget() {
+  return findUndoTarget(state.transactions);
+}
+
 function updateUndoButton() {
-  elements.undoButton.disabled = state.busy || state.transaction?.status !== "complete";
+  const target = undoTarget();
+  elements.undoButton.disabled = state.busy || !target;
+  elements.undoButton.title = target
+    ? `退回 ${new Date(target.startedAt).toLocaleString("zh-CN", { hour12: false })} 移动的 ${target.totals?.bookmarks ?? 0} 条书签`
+    : "没有可撤销的批量移动";
 }
 
 function updateSummaries() {
@@ -153,6 +198,7 @@ function invalidatePlan() {
   elements.validationMessage.textContent = "尚未预览";
   elements.validationMessage.className = "validation-message";
   elements.executeButton.disabled = true;
+  persistSelection();
   updateSummaries();
 }
 
@@ -461,7 +507,8 @@ const historyLabels = {
   rolled_back: "失败后已回滚",
   rollback_failed: "回滚不完整",
   undone: "已撤销",
-  undo_failed: "撤销不完整"
+  undo_failed: "撤销不完整",
+  abandoned: "未完成（已忽略）"
 };
 
 function renderHistory() {
@@ -488,7 +535,14 @@ function renderHistory() {
     status.textContent = historyLabels[entry.status] ?? entry.status;
     const detail = document.createElement("div");
     detail.className = "history-detail";
-    detail.textContent = `${entry.bookmarks} 条书签${entry.detail ? `；${entry.detail}` : ""}`;
+    detail.textContent = [
+      `${entry.bookmarks} 条书签`,
+      entry.targetPath ? `→ ${entry.targetPath}` : "",
+      entry.detail ? `；${entry.detail}` : ""
+    ]
+      .filter(Boolean)
+      .join(" ");
+    detail.title = entry.targetPath ?? "";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "secondary history-delete";
@@ -540,11 +594,236 @@ async function clearHistory() {
   await replaceHistory([], "已清空执行记录");
 }
 
+function renderNotices() {
+  const notices = [];
+  const interrupted = interruptedTransactions();
+  if (interrupted.length) {
+    const moved = interrupted.reduce(
+      (total, transaction) => total + transaction.operations.filter((operation) => operation.moved).length,
+      0
+    );
+    notices.push({
+      tone: "warning",
+      text: `上次执行没有正常结束，约 ${moved} 条书签可能停在中途位置。回滚会按实际位置把它们退回原处。`,
+      actions: [
+        { label: "回滚未完成的执行", className: "warning", handler: recoverInterrupted },
+        { label: "忽略", className: "secondary", handler: dismissInterrupted }
+      ]
+    });
+  }
+  if (state.stale) {
+    notices.push({
+      tone: "info",
+      text: "书签在其他地方发生了变化，当前界面可能不是最新的。",
+      actions: [{ label: "刷新", className: "secondary", handler: refreshFromNotice }]
+    });
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const notice of notices) {
+    const bar = document.createElement("div");
+    bar.className = `notice notice-${notice.tone}`;
+    bar.setAttribute("role", "status");
+    const text = document.createElement("span");
+    text.className = "notice-text";
+    text.textContent = notice.text;
+    const actions = document.createElement("div");
+    actions.className = "notice-actions";
+    for (const action of notice.actions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = action.className;
+      button.textContent = action.label;
+      button.disabled = state.busy;
+      button.addEventListener("click", action.handler);
+      actions.append(button);
+    }
+    bar.append(text, actions);
+    fragment.append(bar);
+  }
+  elements.notices.replaceChildren(fragment);
+  elements.notices.hidden = notices.length === 0;
+}
+
+function interruptedTransactions() {
+  return state.transactions.filter((transaction) => transaction.status === "in_progress");
+}
+
+function markStale() {
+  if (state.busy || Date.now() < state.ignoreChangesUntil || state.stale) {
+    return;
+  }
+  state.stale = true;
+  renderNotices();
+}
+
+async function refreshFromNotice() {
+  if (state.busy) {
+    return;
+  }
+  setBusy(true, "正在刷新书签");
+  try {
+    await refreshBookmarks();
+    showToast("已刷新当前书签");
+  } catch (error) {
+    showToast(`刷新失败：${error.message}`, "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+// 中断留下的 moved 标记未必落盘完整，回滚前先按书签的实际位置校正一遍。
+// attempted 是已经尝试过的条数：页内失败时能精确给出，崩溃恢复时无从得知，就全查一遍。
+async function reconcileOperations(transaction, attempted = Number.POSITIVE_INFINITY) {
+  for (const [index, operation] of transaction.operations.entries()) {
+    if (operation.rolledBack) {
+      continue;
+    }
+    if (index >= attempted) {
+      operation.moved = false;
+      continue;
+    }
+    try {
+      const [node] = await chrome.bookmarks.get(operation.sourceId);
+      operation.moved = node?.parentId === operation.targetParentId;
+    } catch {
+      operation.moved = false;
+    }
+  }
+}
+
+async function recoverInterrupted() {
+  const pending = interruptedTransactions();
+  if (!pending.length || state.busy) {
+    return;
+  }
+  if (!window.confirm("把上次未完成的执行回滚到原位置？")) {
+    return;
+  }
+  setBusy(true, "正在回滚未完成的执行");
+  try {
+    for (const transaction of pending) {
+      await reconcileOperations(transaction);
+      const errors = await rollbackTransaction(transaction);
+      transaction.status = errors.length ? "rollback_failed" : "rolled_back";
+      transaction.rollbackErrors = errors;
+      transaction.finishedAt = Date.now();
+      await persistTransactions();
+      await appendHistory(transaction, errors.length ? errors.join("；") : "启动时回滚未完成的执行");
+    }
+    showToast("未完成的执行已回滚");
+  } catch (error) {
+    showToast(`回滚失败：${error.message}`, "error");
+  } finally {
+    try {
+      await refreshBookmarks();
+    } finally {
+      setBusy(false);
+    }
+  }
+}
+
+async function dismissInterrupted() {
+  if (state.busy) {
+    return;
+  }
+  if (!window.confirm("忽略这次未完成的执行？中途移动的书签会保持现状，不再提示。")) {
+    return;
+  }
+  for (const transaction of interruptedTransactions()) {
+    transaction.status = "abandoned";
+    transaction.finishedAt = Date.now();
+  }
+  await persistTransactions();
+  renderNotices();
+}
+
+function renderDuplicates() {
+  const groups = state.duplicates;
+  const extras = groups.reduce((total, group) => total + group.extras.length, 0);
+  elements.duplicateSummary.textContent = groups.length
+    ? `${groups.length} 组重复 · 共 ${extras} 条多余副本 · 每组保留最早添加的一条`
+    : "没有发现重复书签（按规范化网址比对，忽略 http/https、www.、末尾斜杠和 # 锚点）";
+  elements.selectDuplicatesButton.disabled = state.busy || extras === 0;
+
+  if (!groups.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "没有发现重复书签";
+    elements.duplicateView.replaceChildren(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const group of groups) {
+    const block = document.createElement("div");
+    block.className = "duplicate-group";
+    const head = document.createElement("div");
+    head.className = "duplicate-head";
+    const key = document.createElement("span");
+    key.className = "duplicate-key";
+    key.textContent = group.key;
+    key.title = group.keeper.node.url;
+    const count = document.createElement("span");
+    count.className = "tree-meta";
+    count.textContent = `${group.extras.length + 1} 条`;
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "secondary";
+    select.textContent = "选中副本";
+    select.disabled = state.busy;
+    select.addEventListener("click", () => selectDuplicateExtras([group]));
+    head.append(key, count, select);
+    block.append(head);
+
+    for (const [position, record] of [group.keeper, ...group.extras].entries()) {
+      const row = document.createElement("div");
+      row.className = `duplicate-row${position === 0 ? " keeper" : ""}`;
+      const tag = document.createElement("span");
+      tag.className = "duplicate-tag";
+      tag.textContent = position === 0 ? "保留" : "副本";
+      const title = document.createElement("span");
+      title.className = "tree-title";
+      title.textContent = record.node.title || record.node.url;
+      title.title = record.node.url;
+      const path = document.createElement("span");
+      path.className = "tree-meta";
+      path.textContent = record.folderPath;
+      path.title = record.folderPath;
+      row.append(tag, title, path);
+      block.append(row);
+    }
+    fragment.append(block);
+  }
+  elements.duplicateView.replaceChildren(fragment);
+}
+
+function selectDuplicateExtras(groups) {
+  if (state.busy) {
+    return;
+  }
+  let added = 0;
+  for (const group of groups) {
+    for (const record of group.extras) {
+      if (!state.selectedIds.has(record.node.id)) {
+        state.selectedIds.add(record.node.id);
+        added += 1;
+      }
+    }
+  }
+  invalidatePlan();
+  renderSourceTree();
+  activateTab("batch");
+  showToast(added ? `已选中 ${added} 条多余副本，去「批量移动」挑目标目录` : "这些副本已经在选择里了");
+}
+
 async function refreshBookmarks({ invalidate = true, targetId = state.selectedTargetId } = {}) {
   state.tree = await chrome.bookmarks.getTree();
   state.index = buildFolderIndex(state.tree);
   state.bookmarks = flattenBookmarks(state.tree);
   state.bookmarkById = new Map(state.bookmarks.map((record) => [record.node.id, record]));
+  state.duplicates = findDuplicateBookmarks(state.tree);
+  state.stale = false;
   buildFolderBookmarkMap();
   const liveBookmarkIds = new Set(state.bookmarkById.keys());
   state.selectedIds = new Set([...state.selectedIds].filter((bookmarkId) => liveBookmarkIds.has(bookmarkId)));
@@ -564,6 +843,8 @@ async function refreshBookmarks({ invalidate = true, targetId = state.selectedTa
   }
   renderSourceTree();
   renderTargetTree();
+  renderDuplicates();
+  renderNotices();
   updateSummaries();
   const now = new Date().toLocaleTimeString("zh-CN", { hour12: false });
   elements.syncStatus.textContent = `已读取 Edge 当前收藏夹 · ${now}`;
@@ -618,10 +899,24 @@ async function downloadBackup(tree) {
   }
 }
 
-async function persistTransaction(transaction) {
-  state.transaction = transaction;
-  await chrome.storage.local.set({ lastTransaction: transaction });
+async function persistTransactions() {
+  await chrome.storage.local.set({ transactions: state.transactions });
   updateUndoButton();
+}
+
+// 循环中的定期落盘只是进度检查点：丢一次只会让恢复的粒度变粗，
+// 而恢复本来就以书签的实际位置为准，所以不该因为它失败而中断整次移动。
+async function checkpointTransactions() {
+  try {
+    await persistTransactions();
+  } catch {
+    // 忽略：结束时还会再落一次盘，那一次的失败才需要暴露。
+  }
+}
+
+function pushTransaction(transaction) {
+  state.transactions = [transaction, ...state.transactions.filter((item) => item.id !== transaction.id)]
+    .slice(0, TRANSACTION_LIMIT);
 }
 
 async function appendHistory(transaction, detail = "") {
@@ -630,6 +925,7 @@ async function appendHistory(transaction, detail = "") {
     time: Date.now(),
     status: transaction.status,
     bookmarks: transaction.totals?.bookmarks ?? transaction.operations.filter((operation) => operation.moved).length,
+    targetPath: transaction.targetPath ?? "",
     detail
   };
   state.history = [entry, ...state.history].slice(0, HISTORY_LIMIT);
@@ -638,18 +934,23 @@ async function appendHistory(transaction, detail = "") {
 
 async function rollbackTransaction(transaction) {
   const errors = [];
-  for (const operation of orderOperationsForRollback(transaction.operations)) {
+  const pending = orderOperationsForRollback(transaction.operations);
+  for (let index = 0; index < pending.length; index += 1) {
+    const operation = pending[index];
     try {
       await chrome.bookmarks.move(operation.sourceId, {
         parentId: operation.oldParentId,
         index: operation.oldIndex
       });
       operation.rolledBack = true;
-      await persistTransaction(transaction);
     } catch (error) {
       errors.push(`${operation.sourcePath}: ${error.message}`);
     }
+    if ((index + 1) % PERSIST_EVERY === 0) {
+      await checkpointTransactions();
+    }
   }
+  await persistTransactions();
   return errors;
 }
 
@@ -662,10 +963,11 @@ async function executeMoves() {
   setBusy(true, "正在执行前校验");
   let transaction;
   let completed = false;
+  let attempted = 0;
   try {
     const currentTree = await chrome.bookmarks.getTree();
     const currentIndex = buildFolderIndex(currentTree);
-    const target = currentIndex.folders.find((folder) => folder.node.id === state.selectedTargetId);
+    const target = currentIndex.recordById.get(state.selectedTargetId);
     const currentPlan = planBookmarkMoves(currentTree, state.selectedIds, target?.path ?? "");
     if (!currentPlan.valid) {
       throw new Error(currentPlan.errors.join("；") || "书签结构已变化，请重新预览");
@@ -675,22 +977,26 @@ async function executeMoves() {
       kind: "batch-move",
       status: "in_progress",
       startedAt: Date.now(),
+      targetPath: currentPlan.target.path,
       totals: currentPlan.totals,
-      operations: []
+      // 整份计划一次落盘，循环里只翻 moved 标记，中断后靠实际位置校正。
+      operations: currentPlan.operations.map((operation) => ({ ...operation }))
     };
-    await persistTransaction(transaction);
-    for (let index = 0; index < currentPlan.operations.length; index += 1) {
-      const operation = { ...currentPlan.operations[index] };
-      elements.syncStatus.textContent = `正在移动 ${index + 1} / ${currentPlan.operations.length}`;
-      transaction.operations.push(operation);
-      await persistTransaction(transaction);
+    pushTransaction(transaction);
+    await persistTransactions();
+    for (let index = 0; index < transaction.operations.length; index += 1) {
+      const operation = transaction.operations[index];
+      elements.syncStatus.textContent = `正在移动 ${index + 1} / ${transaction.operations.length}`;
+      attempted = index + 1;
       await chrome.bookmarks.move(operation.sourceId, { parentId: operation.targetParentId });
       operation.moved = true;
-      await persistTransaction(transaction);
+      if ((index + 1) % PERSIST_EVERY === 0) {
+        await checkpointTransactions();
+      }
     }
     transaction.status = "complete";
     transaction.finishedAt = Date.now();
-    await persistTransaction(transaction);
+    await persistTransactions();
     await rememberTarget(state.selectedTargetId);
     await appendHistory(transaction);
     completed = true;
@@ -698,11 +1004,12 @@ async function executeMoves() {
   } catch (error) {
     if (transaction) {
       transaction.error = error.message;
+      await reconcileOperations(transaction, attempted);
       const rollbackErrors = await rollbackTransaction(transaction);
       transaction.status = rollbackErrors.length ? "rollback_failed" : "rolled_back";
       transaction.rollbackErrors = rollbackErrors;
       transaction.finishedAt = Date.now();
-      await persistTransaction(transaction);
+      await persistTransactions();
       await appendHistory(transaction, error.message);
       showToast(rollbackErrors.length ? "执行失败，部分内容未能自动回滚" : "执行失败，已自动回滚", "error");
     } else {
@@ -721,22 +1028,24 @@ async function executeMoves() {
 }
 
 async function undoLastTransaction() {
-  if (state.transaction?.status !== "complete") {
+  const transaction = undoTarget();
+  if (!transaction || state.busy) {
     return;
   }
-  if (!window.confirm("撤销上次批量移动？")) {
+  const when = new Date(transaction.startedAt).toLocaleString("zh-CN", { hour12: false });
+  if (!window.confirm(`撤销 ${when} 的批量移动？${transaction.totals?.bookmarks ?? 0} 条书签将退回原位置。`)) {
     return;
   }
-  setBusy(true, "正在撤销上次批量移动");
+  setBusy(true, "正在撤销批量移动");
   try {
-    const transaction = state.transaction;
+    await reconcileOperations(transaction);
     const errors = await rollbackTransaction(transaction);
     transaction.status = errors.length ? "undo_failed" : "undone";
     transaction.rollbackErrors = errors;
     transaction.undoneAt = Date.now();
-    await persistTransaction(transaction);
+    await persistTransactions();
     await appendHistory(transaction);
-    showToast(errors.length ? "撤销不完整，请查看执行记录" : "上次批量移动已撤销", errors.length ? "error" : "normal");
+    showToast(errors.length ? "撤销不完整，请查看执行记录" : "批量移动已撤销", errors.length ? "error" : "normal");
   } catch (error) {
     showToast(`撤销失败：${error.message}`, "error");
   } finally {
@@ -793,25 +1102,38 @@ function allFolderIds() {
   return state.index?.folders.map((folder) => folder.node.id) ?? [];
 }
 
+function activateTab(name) {
+  for (const item of document.querySelectorAll(".tab")) {
+    const active = item.dataset.tab === name;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll(".tab-panel")) {
+    panel.classList.toggle("active", panel.id === `${name}-panel`);
+  }
+}
+
 function bindTabs() {
   for (const tab of document.querySelectorAll(".tab")) {
-    tab.addEventListener("click", () => {
-      for (const item of document.querySelectorAll(".tab")) {
-        const active = item === tab;
-        item.classList.toggle("active", active);
-        item.setAttribute("aria-selected", String(active));
-      }
-      for (const panel of document.querySelectorAll(".tab-panel")) {
-        panel.classList.toggle("active", panel.id === `${tab.dataset.tab}-panel`);
-      }
-    });
+    tab.addEventListener("click", () => activateTab(tab.dataset.tab));
+  }
+}
+
+function watchExternalChanges() {
+  for (const event of [
+    chrome.bookmarks.onCreated,
+    chrome.bookmarks.onRemoved,
+    chrome.bookmarks.onChanged,
+    chrome.bookmarks.onMoved
+  ]) {
+    event.addListener(markStale);
   }
 }
 
 function bindEvents() {
   bindTabs();
-  elements.sourceSearch.addEventListener("input", renderSourceTree);
-  elements.targetSearch.addEventListener("input", renderTargetTree);
+  elements.sourceSearch.addEventListener("input", debounce(renderSourceTree, SEARCH_DEBOUNCE_MS));
+  elements.targetSearch.addEventListener("input", debounce(renderTargetTree, SEARCH_DEBOUNCE_MS));
   elements.selectFilteredButton.addEventListener("click", () => {
     for (const record of getSearchMatchedBookmarks()) {
       state.selectedIds.add(record.node.id);
@@ -856,17 +1178,7 @@ function bindEvents() {
       executeMoves();
     }
   });
-  elements.refreshButton.addEventListener("click", async () => {
-    setBusy(true, "正在刷新书签");
-    try {
-      await refreshBookmarks();
-      showToast("已刷新当前书签");
-    } catch (error) {
-      showToast(`刷新失败：${error.message}`, "error");
-    } finally {
-      setBusy(false);
-    }
-  });
+  elements.refreshButton.addEventListener("click", refreshFromNotice);
   elements.backupButton.addEventListener("click", async () => {
     setBusy(true, "正在生成 HTML 备份");
     try {
@@ -880,18 +1192,46 @@ function bindEvents() {
   });
   elements.undoButton.addEventListener("click", undoLastTransaction);
   elements.clearHistoryButton.addEventListener("click", clearHistory);
+  elements.selectDuplicatesButton.addEventListener("click", () => selectDuplicateExtras(state.duplicates));
+}
+
+// 0.4.0 只存单条 lastTransaction，这里升级成最多 5 条的撤销栈。
+function readTransactions(stored) {
+  const raw = Array.isArray(stored.transactions)
+    ? stored.transactions
+    : [stored.lastTransaction].filter(Boolean);
+  // 事务的每一步都要遍历 operations，缺了它的条目一律丢弃，免得初始化整个崩掉。
+  return raw.filter((transaction) => transaction && Array.isArray(transaction.operations)).slice(0, TRANSACTION_LIMIT);
 }
 
 async function init() {
   bindEvents();
+  watchExternalChanges();
   try {
-    const stored = await chrome.storage.local.get(["history", "lastTransaction", "batchRecentTargetIds"]);
+    const stored = await chrome.storage.local.get([
+      "history",
+      "transactions",
+      "lastTransaction",
+      "batchRecentTargetIds",
+      "batchSelectedIds",
+      "batchTargetId"
+    ]);
     state.history = Array.isArray(stored.history) ? stored.history : [];
-    state.transaction = stored.lastTransaction ?? null;
+    state.transactions = readTransactions(stored);
     state.recentTargetIds = Array.isArray(stored.batchRecentTargetIds) ? stored.batchRecentTargetIds : [];
+    state.selectedIds = new Set(Array.isArray(stored.batchSelectedIds) ? stored.batchSelectedIds : []);
+    state.selectedTargetId = stored.batchTargetId ?? null;
+    if (!Array.isArray(stored.transactions)) {
+      await persistTransactions();
+      await chrome.storage.local.remove("lastTransaction");
+    }
     renderHistory();
     updateUndoButton();
+    // refreshBookmarks 会剔除已经不存在的书签和目录，恢复的选择也走同一条路径。
     await refreshBookmarks();
+    if (state.selectedIds.size) {
+      showToast(`已恢复上次的 ${state.selectedIds.size} 条选择`);
+    }
   } catch (error) {
     elements.syncStatus.textContent = "无法读取 Edge 收藏夹";
     showToast(`初始化失败：${error.message}`, "error");

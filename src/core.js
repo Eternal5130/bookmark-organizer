@@ -34,28 +34,33 @@ export function buildFolderIndex(tree) {
   const root = tree[0];
   const folders = [];
   const byPath = new Map();
-  const byId = new Map();
+  const recordById = new Map();
 
+  // 自底向上累加计数，避免为每个目录重新遍历一遍子树。
   function visit(node, parentParts) {
-    byId.set(node.id, node);
     if (node.url) {
-      return;
+      return { bookmarks: 1, folders: 0 };
     }
 
     const parts = node === root ? [] : [...parentParts, node.title];
+    const counts = { bookmarks: 0, folders: 0 };
     if (node !== root) {
-      const record = { node, parts, path: formatPath(parts), counts: countDescendants(node) };
+      const record = { node, parts, path: formatPath(parts), counts };
       folders.push(record);
       byPath.set(pathKey(parts), record);
+      recordById.set(node.id, record);
     }
 
     for (const child of node.children ?? []) {
-      visit(child, parts);
+      const nested = visit(child, parts);
+      counts.bookmarks += nested.bookmarks;
+      counts.folders += nested.folders;
     }
+    return { bookmarks: counts.bookmarks, folders: counts.folders + 1 };
   }
 
   visit(root, []);
-  return { root, folders, byPath, byId };
+  return { root, folders, byPath, recordById };
 }
 
 export function findFolder(index, parts) {
@@ -86,6 +91,67 @@ export function flattenBookmarks(tree) {
 
   visit(root, [], []);
   return bookmarks;
+}
+
+// 只忽略几乎不可能改变页面内容的差异：协议、开头的 www.、末尾斜杠和 # 锚点。
+// 查询参数一律保留，避免把不同页面误判成同一条。
+export function normalizeUrl(value) {
+  const raw = String(value ?? "").trim();
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return raw;
+  }
+  const host = parsed.host.toLowerCase().replace(/^www\./, "");
+  const path = parsed.pathname.replace(/\/+$/, "");
+  return `${host}${path}${parsed.search}`;
+}
+
+export function findDuplicateBookmarks(tree) {
+  const groups = new Map();
+  for (const record of flattenBookmarks(tree)) {
+    const key = normalizeUrl(record.node.url);
+    if (!key) {
+      continue;
+    }
+    const bucket = groups.get(key);
+    if (bucket) {
+      bucket.push(record);
+    } else {
+      groups.set(key, [record]);
+    }
+  }
+
+  const duplicates = [];
+  for (const [key, records] of groups) {
+    if (records.length < 2) {
+      continue;
+    }
+    // 保留最早添加的那条，其余算多余副本。
+    const sorted = [...records].sort((left, right) => (left.node.dateAdded ?? 0) - (right.node.dateAdded ?? 0));
+    duplicates.push({ key, keeper: sorted[0], extras: sorted.slice(1) });
+  }
+  return duplicates.sort((left, right) => right.extras.length - left.extras.length || left.key.localeCompare(right.key));
+}
+
+// 事务按从新到旧排列。撤销只允许从栈顶开始：更新的事务必须先撤销干净，
+// 中间出现 in_progress / undo_failed / rollback_failed 这类不确定状态时一律停手。
+const REVERSED_STATUSES = new Set(["undone", "rolled_back"]);
+
+export function findUndoTarget(transactions) {
+  for (const transaction of transactions ?? []) {
+    if (transaction.status === "complete") {
+      return transaction;
+    }
+    if (!REVERSED_STATUSES.has(transaction.status)) {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function orderOperationsForRollback(operations) {

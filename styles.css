@@ -21,6 +21,10 @@
 
 * { box-sizing: border-box; }
 
+/* .notices/.recent-targets/.manager-new-folder 都带 display，会盖掉 UA 的 [hidden]{display:none}，
+   导致 hidden 属性失效。这条把 hidden 恢复成真正隐藏。 */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -150,6 +154,22 @@ summary.tree-row > .tree-meta { float: right; margin: 3px 7px 0 8px; }
 .empty-state { padding: 34px 18px; text-align: center; color: var(--muted); }
 
 .history-view { min-height: 300px; }
+.notices { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; }
+.notice { min-height: 48px; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border: 1px solid var(--line-strong); border-radius: 5px; }
+.notice-warning { background: var(--warning-bg); border-color: #e4c46c; }
+.notice-info { background: var(--surface); }
+.notice-text { min-width: 0; }
+.notice-actions { display: flex; flex-shrink: 0; gap: 8px; }
+
+.duplicate-view { min-height: 300px; }
+.duplicate-group { padding: 12px 18px; border-bottom: 1px solid #e8eaed; }
+.duplicate-head { display: flex; align-items: center; gap: 12px; }
+.duplicate-key { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.duplicate-head .tree-meta { margin-left: auto; }
+.duplicate-row { min-height: 30px; margin-top: 5px; padding-left: 12px; display: grid; grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 12px; }
+.duplicate-tag { padding: 1px 6px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted); font-size: 12px; text-align: center; }
+.duplicate-row.keeper .duplicate-tag { border-color: #8bbd97; background: var(--success-bg); color: #155c31; }
+
 .history-row { min-height: 64px; padding: 12px 18px; display: grid; grid-template-columns: 180px 150px 1fr auto; align-items: center; gap: 20px; border-bottom: 1px solid #e8eaed; }
 .history-time, .history-detail { color: var(--muted); }
 .history-status { font-weight: 600; }
@@ -164,7 +184,8 @@ dialog::backdrop { background: rgba(25, 30, 33, 0.52); }
 .confirm-summary strong { font-size: 18px; }
 .dialog-actions { padding: 12px 16px; display: flex; justify-content: flex-end; gap: 8px; background: #f7f8f9; border-top: 1px solid var(--line); }
 
-.toast { position: fixed; right: 24px; bottom: 24px; max-width: min(440px, calc(100vw - 48px)); padding: 11px 14px; border-radius: 5px; background: #252a2e; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.22); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .16s ease, transform .16s ease; }
+/* z-index 必须高于 .batch-action-bar 的 2，否则会被底部粘性操作栏盖住。 */
+.toast { position: fixed; right: 24px; bottom: 24px; z-index: 10; max-width: min(440px, calc(100vw - 48px)); padding: 11px 14px; border-radius: 5px; background: #252a2e; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.22); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .16s ease, transform .16s ease; }
 .toast.visible { opacity: 1; transform: translateY(0); }
 .toast.error { background: var(--danger); }
 
@@ -177,6 +198,10 @@ dialog::backdrop { background: rgba(25, 30, 33, 0.52); }
   .metrics > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
   .history-row { grid-template-columns: 1fr; gap: 4px; }
   .history-delete { justify-self: start; margin-top: 6px; }
+  .notice { align-items: stretch; flex-direction: column; }
+  .notice-actions button { flex: 1 1 auto; }
+  .duplicate-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .duplicate-row .tree-meta { grid-column: 2; }
   .tree-workspace { grid-template-columns: 1fr; }
   .source-pane { border-right: 0; border-bottom: 1px solid var(--line-strong); }
   .check-tree, .radio-tree { height: 480px; min-height: 420px; }
