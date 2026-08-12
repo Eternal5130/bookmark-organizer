@@ -1,18 +1,33 @@
 {
   "manifest_version": 3,
-  "name": "本地书签整理器",
-  "version": "0.4.0",
-  "description": "在本地筛选、批量移动并撤销 Edge 原生书签。",
+  "name": "书签管理器",
+  "version": "0.5.0",
+  "description": "在本地筛选、批量移动并撤销浏览器书签，可选接入 AI 辅助分类。",
   "permissions": [
     "bookmarks",
     "downloads",
     "storage"
   ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "action": {
-    "default_title": "打开书签批量管理"
+    "default_title": "打开书签管理器",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "options_page": "manager.html"
 }

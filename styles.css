@@ -77,7 +77,6 @@ h1, h2, p { margin: 0; }
 h1 { font-size: 22px; font-weight: 650; letter-spacing: 0; }
 h2 { font-size: 16px; font-weight: 650; letter-spacing: 0; }
 .app-header .muted { color: #c7ccd1; margin-top: 5px; }
-.local-badge { padding: 3px 7px; border: 1px solid #6e797f; border-radius: 4px; color: #dce3e6; font-size: 12px; }
 .header-actions, .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 main { width: min(1480px, 100%); margin: 0 auto; padding: 0 clamp(16px, 3vw, 40px) 40px; }
@@ -190,16 +189,112 @@ summary.tree-row > .tree-meta { float: right; margin: 3px 7px 0 8px; }
 a.duplicate-row:hover { background: #eef3fa; }
 a.duplicate-row:hover .tree-title { color: var(--primary); text-decoration: underline; }
 .duplicate-row.inert { color: var(--muted); }
+
+/* ------------------------------------------------------------------ AI 整理 */
+
+.ai-legend { margin: 0; padding: 12px 18px; border-bottom: 1px solid var(--line); line-height: 1.9; }
+
+.ai-config { padding: 16px 18px; display: grid; gap: 12px; background: #f7f8f9; border-bottom: 1px solid var(--line); }
+.ai-field { display: grid; grid-template-columns: 96px minmax(0, 460px); align-items: center; gap: 12px; }
+.ai-field > span { color: var(--muted); font-size: 13px; }
+.ai-field input, .ai-field select { min-width: 0; height: 35px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 4px; background: #fff; color: var(--text); }
+.ai-model-row { min-width: 0; display: flex; gap: 8px; }
+.ai-model-row select, .ai-model-row input { flex: 1 1 auto; min-width: 0; }
+.ai-model-row button { flex: none; }
+.ai-field-hint { max-width: 620px; margin: 0; font-size: 12px; line-height: 1.8; }
+
+.ai-stage { padding: 16px 18px; }
+.ai-stage-head { margin-bottom: 12px; }
+.ai-stage-head h3 { margin: 0 0 5px; font-size: 15px; }
+.ai-stage-head p { margin: 0; max-width: 780px; line-height: 1.8; }
+
+.ai-actions { min-height: 36px; margin-top: 14px; display: flex; align-items: center; justify-content: flex-end; gap: 9px; }
+.ai-actions .validation-message { margin-right: auto; }
+.ai-inline-check { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.ai-inline-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+
+#ai-scope-tree { height: min(44vh, 420px); min-height: 240px; border: 1px solid var(--line); border-radius: 5px; }
+
+/* 目录方案：每行是一个提议的目录，名字可以直接改，整行可以去掉。 */
+.ai-taxonomy { border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.ai-taxonomy-row {
+  min-height: 46px;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1.1fr) minmax(0, 1.3fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid #e8eaed;
+}
+.ai-taxonomy-row:last-child { border-bottom: 0; }
+.ai-taxonomy-row.dropped { background: #fafbfb; color: var(--muted); }
+.ai-taxonomy-row.dropped .ai-taxonomy-name { text-decoration: line-through; }
+.ai-taxonomy-row input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
+.ai-taxonomy-name { min-width: 0; height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 4px; background: #fff; color: inherit; font-weight: 600; }
+.ai-taxonomy-desc { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.ai-taxonomy-parent { max-width: 220px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ai-badge-new { flex: none; padding: 1px 7px; border: 1px solid #9db4d4; border-radius: 4px; background: #eef3fa; color: #1f4b7d; font-size: 12px; }
+.ai-badge-existing { flex: none; padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted); font-size: 12px; }
+
+.ai-progress { height: 8px; border-radius: 4px; background: #e4e7ea; overflow: hidden; }
+.ai-progress-bar { height: 100%; width: 0; background: var(--primary); transition: width .25s ease; }
+#ai-progress-text { margin: 10px 0 0; }
+
+/* 审阅：结构照搬 .duplicate-group，多一个组级复选框和置信度标记。 */
+.ai-review { min-height: 300px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.ai-group { border-bottom: 1px solid #e8eaed; }
+.ai-group:last-child { border-bottom: 0; }
+.ai-group-head { min-height: 46px; padding: 10px 14px; display: flex; align-items: center; gap: 12px; }
+.ai-group-head input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
+.ai-group-title { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.ai-group-head .tree-meta { margin-left: auto; }
+.ai-group-head button { min-height: 28px; padding: 0 11px; }
+.ai-group-uncertain { background: var(--warning-bg); }
+.ai-group-unclassified { background: #fafbfb; }
+.ai-group-body { padding: 0 14px 10px; }
+
+.ai-row {
+  min-height: 32px;
+  margin-top: 4px;
+  padding: 4px 8px 4px 10px;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, .7fr);
+  align-items: center;
+  gap: 12px;
+  border-radius: 4px;
+}
+.ai-row:hover { background: #f0f3f4; }
+.ai-row input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var(--primary); }
+.ai-row .ai-reason { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ai-row-link { min-width: 0; overflow: hidden; color: inherit; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.ai-row-link:hover { color: var(--primary); text-decoration: underline; }
 .duplicate-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .duplicate-url { color: var(--muted); font-size: 12px; }
 .duplicate-tag { padding: 1px 6px; border: 1px solid transparent; border-radius: 4px; color: var(--muted); font-size: 12px; text-align: center; }
 .duplicate-row:first-of-type .duplicate-tag { border-color: #8bbd97; background: var(--success-bg); color: #155c31; }
 
-.history-row { min-height: 64px; padding: 12px 18px; display: grid; grid-template-columns: 180px 150px 1fr auto; align-items: center; gap: 20px; border-bottom: 1px solid #e8eaed; }
+.history-entry { border-bottom: 1px solid #e8eaed; }
+.history-row { min-height: 64px; padding: 12px 18px; display: grid; grid-template-columns: 180px 150px 1fr auto; align-items: center; gap: 20px; }
+.history-actions { display: flex; flex-shrink: 0; gap: 8px; }
+.history-actions button { min-height: 30px; padding: 0 11px; font-weight: 500; }
 .history-time, .history-detail { color: var(--muted); }
 .history-status { font-weight: 600; }
 .history-delete { min-height: 30px; padding: 0 11px; font-weight: 500; }
 .history-row:hover .history-delete:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+
+.history-moves { padding: 0 18px 14px; }
+.history-move {
+  min-height: 28px;
+  padding: 3px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  border-radius: 4px;
+}
+.history-move:nth-child(odd) { background: #fafbfb; }
+.history-move-arrow { color: var(--muted); text-align: center; }
+.history-move-more { padding: 8px 10px 0; font-size: 12px; }
 
 dialog { width: min(560px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.24); }
 dialog::backdrop { background: rgba(25, 30, 33, 0.52); }
@@ -222,7 +317,10 @@ dialog::backdrop { background: rgba(25, 30, 33, 0.52); }
   .metrics > div:nth-child(2) { border-right: 0; }
   .metrics > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
   .history-row { grid-template-columns: 1fr; gap: 4px; }
+  .history-actions { justify-self: start; margin-top: 6px; }
   .history-delete { justify-self: start; margin-top: 6px; }
+  .history-move { grid-template-columns: 1fr; gap: 2px; }
+  .history-move-arrow { display: none; }
   .notice { align-items: stretch; flex-direction: column; }
   .notice-actions button { flex: 1 1 auto; }
   .duplicate-row { grid-template-columns: 44px minmax(0, 1fr); }

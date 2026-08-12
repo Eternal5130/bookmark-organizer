@@ -12,6 +12,7 @@ import {
   normalizeUrl,
   orderOperationsForRollback,
   planBookmarkMoves,
+  planGroupedMoves,
   treeToNetscapeHtml
 } from "../src/core.js";
 
@@ -87,6 +88,74 @@ test("rejects missing targets and stale bookmark selections", () => {
   assert.equal(plan.errors.length, 2);
   assert.match(plan.errors[0], /目标目录/);
   assert.deepEqual(plan.missingIds, ["missing"]);
+});
+
+test("plans grouped moves into several targets at once", () => {
+  const plan = planGroupedMoves(sampleTree(), [
+    { bookmarkId: "5", targetFolderId: "8" },
+    { bookmarkId: "7", targetFolderId: "4" }
+  ]);
+  assert.equal(plan.valid, true);
+  assert.equal(plan.operations.length, 2);
+  assert.equal(plan.totals.folders, 2);
+  const byId = new Map(plan.operations.map((operation) => [operation.sourceId, operation]));
+  assert.equal(byId.get("5").targetParentId, "8");
+  assert.equal(byId.get("7").targetParentId, "4");
+  assert.equal(byId.get("7").oldParentId, "6");
+});
+
+// 整套多目标设计的前提：operation 形状和单目标完全一致，执行、回滚、按实际位置
+// 校正才能原样复用。这条挂了说明两边跑偏了，不是测试本身的问题。
+test("grouped and single-target plans emit the same operation shape", () => {
+  const single = planBookmarkMoves(sampleTree(), ["5"], "收藏夹栏 > 目标");
+  const grouped = planGroupedMoves(sampleTree(), [{ bookmarkId: "5", targetFolderId: "8" }]);
+  assert.deepEqual(Object.keys(grouped.operations[0]).sort(), Object.keys(single.operations[0]).sort());
+  assert.deepEqual(grouped.operations[0], single.operations[0]);
+});
+
+test("grouped plan keeps only the first assignment for a bookmark", () => {
+  const plan = planGroupedMoves(sampleTree(), [
+    { bookmarkId: "5", targetFolderId: "8" },
+    { bookmarkId: "5", targetFolderId: "6" }
+  ]);
+  assert.equal(plan.operations.length, 1);
+  assert.equal(plan.operations[0].targetParentId, "8");
+  assert.equal(plan.totals.selected, 1);
+});
+
+test("grouped plan skips bookmarks already sitting in their target", () => {
+  const plan = planGroupedMoves(sampleTree(), [
+    { bookmarkId: "9", targetFolderId: "8" },
+    { bookmarkId: "5", targetFolderId: "8" }
+  ]);
+  assert.equal(plan.valid, true);
+  assert.equal(plan.totals.selected, 2);
+  assert.equal(plan.totals.bookmarks, 1);
+  assert.equal(plan.totals.skippedSameFolder, 1);
+});
+
+test("grouped plan rejects vanished bookmarks and vanished targets", () => {
+  const plan = planGroupedMoves(sampleTree(), [
+    { bookmarkId: "missing", targetFolderId: "8" },
+    { bookmarkId: "5", targetFolderId: "gone" }
+  ]);
+  assert.equal(plan.valid, false);
+  assert.deepEqual(plan.missingIds, ["missing"]);
+  assert.deepEqual(plan.missingFolderIds, ["gone"]);
+  assert.equal(plan.errors.length, 2);
+});
+
+test("grouped plan sorts targets by how much lands in each", () => {
+  const plan = planGroupedMoves(sampleTree(), [
+    { bookmarkId: "5", targetFolderId: "6" },
+    { bookmarkId: "9", targetFolderId: "6" },
+    { bookmarkId: "7", targetFolderId: "8" }
+  ]);
+  assert.deepEqual(
+    plan.targets.map((target) => [target.folderId, target.count]),
+    [["6", 2], ["8", 1]]
+  );
+  assert.equal(plan.targets[0].path, "收藏夹栏 > 娱乐 > 杂类 > Stable Diffusion");
 });
 
 test("orders sibling rollback operations by their original index", () => {

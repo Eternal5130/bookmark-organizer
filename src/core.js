@@ -374,6 +374,26 @@ export function orderOperationsForRollback(operations) {
     });
 }
 
+// 两个 plan 函数共用同一份 operation 形状。执行、回滚、按实际位置校正全都只认这些
+// 字段，形状一致就意味着多目标计划能原样继承单目标那条已经验证过的执行路径。
+function createMoveOperation(record, target) {
+  return {
+    sourceId: record.node.id,
+    sourcePath: `${record.folderPath}${PATH_SEPARATOR}${record.node.title}`,
+    // 执行记录要显示「从哪里搬到哪里」，单独存一份原目录，免得从 sourcePath
+    // 里靠减掉标题反推——标题里带 " > " 的时候那样会切错。
+    oldParentPath: record.folderPath,
+    targetPath: target.path,
+    targetParentId: target.node.id,
+    oldTitle: record.node.title,
+    oldParentId: record.node.parentId,
+    oldIndex: record.node.index,
+    moved: false,
+    renamed: false,
+    rolledBack: false
+  };
+}
+
 export function planBookmarkMoves(tree, bookmarkIds, targetPath) {
   const index = buildFolderIndex(tree);
   const requestedIds = new Set(bookmarkIds);
@@ -402,18 +422,7 @@ export function planBookmarkMoves(tree, bookmarkIds, targetPath) {
         skippedSameFolder += 1;
         continue;
       }
-      operations.push({
-        sourceId: record.node.id,
-        sourcePath: `${record.folderPath}${PATH_SEPARATOR}${record.node.title}`,
-        targetPath: target.path,
-        targetParentId: target.node.id,
-        oldTitle: record.node.title,
-        oldParentId: record.node.parentId,
-        oldIndex: record.node.index,
-        moved: false,
-        renamed: false,
-        rolledBack: false
-      });
+      operations.push(createMoveOperation(record, target));
     }
   }
 
@@ -427,6 +436,79 @@ export function planBookmarkMoves(tree, bookmarkIds, targetPath) {
     totals: {
       selected: requestedIds.size,
       bookmarks: operations.length,
+      skippedSameFolder
+    }
+  };
+}
+
+// AI 分类的结果是「每条书签各自去哪」，目标目录不止一个。operation 里本来就带着
+// 各自的 targetParentId，所以这里只需要按条解析，执行和回滚照旧。
+// 同一条书签被指派多次时只认第一条，避免模型重复输出把一条书签排进两个目录。
+export function planGroupedMoves(tree, assignments) {
+  const index = buildFolderIndex(tree);
+  const records = flattenBookmarks(tree);
+  const recordById = new Map(records.map((record) => [record.node.id, record]));
+
+  const wanted = new Map();
+  for (const assignment of assignments ?? []) {
+    const bookmarkId = assignment?.bookmarkId;
+    if (bookmarkId != null && !wanted.has(bookmarkId)) {
+      wanted.set(bookmarkId, assignment.targetFolderId);
+    }
+  }
+
+  const errors = [];
+  const missingIds = [...wanted.keys()].filter((bookmarkId) => !recordById.has(bookmarkId));
+  const missingFolderIds = [
+    ...new Set([...wanted.values()].filter((folderId) => !index.recordById.has(folderId)))
+  ];
+  if (missingIds.length) {
+    errors.push(`${missingIds.length} 条待整理的书签不再存在`);
+  }
+  if (missingFolderIds.length) {
+    errors.push(`${missingFolderIds.length} 个目标目录不再存在`);
+  }
+
+  // 按书签树的顺序出操作，和 planBookmarkMoves 保持一致：同目录的兄弟按原顺序
+  // 排列，回滚时依次插回 oldIndex 才能还原成原来的样子。
+  const operations = [];
+  const perTarget = new Map();
+  let skippedSameFolder = 0;
+  for (const record of records) {
+    if (!wanted.has(record.node.id)) {
+      continue;
+    }
+    const target = index.recordById.get(wanted.get(record.node.id));
+    if (!target) {
+      continue;
+    }
+    if (record.node.parentId === target.node.id) {
+      skippedSameFolder += 1;
+      continue;
+    }
+    operations.push(createMoveOperation(record, target));
+    perTarget.set(target.node.id, (perTarget.get(target.node.id) ?? 0) + 1);
+  }
+
+  const targets = [...perTarget].map(([folderId, count]) => ({
+    folderId,
+    path: index.recordById.get(folderId).path,
+    count
+  }));
+  targets.sort((left, right) => right.count - left.count || left.path.localeCompare(right.path));
+
+  return {
+    valid: wanted.size > 0 && errors.length === 0 && operations.length > 0,
+    index,
+    errors,
+    operations,
+    targets,
+    missingIds,
+    missingFolderIds,
+    totals: {
+      selected: wanted.size,
+      bookmarks: operations.length,
+      folders: targets.length,
       skippedSameFolder
     }
   };

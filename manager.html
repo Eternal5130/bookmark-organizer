@@ -3,15 +3,14 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>本地书签整理器</title>
+    <title>书签管理器</title>
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
     <header class="app-header">
       <div>
         <div class="brand-row">
-          <h1>书签整理器</h1>
-          <span class="local-badge">本地模式</span>
+          <h1>书签管理器</h1>
         </div>
         <p id="sync-status" class="muted">正在读取 Edge 收藏夹</p>
       </div>
@@ -35,6 +34,7 @@
       <nav class="tabs" aria-label="视图">
         <button class="tab active" type="button" data-tab="batch" aria-selected="true">批量移动</button>
         <button class="tab" type="button" data-tab="duplicates" aria-selected="false">重复书签</button>
+        <button class="tab" type="button" data-tab="ai" aria-selected="false">AI 整理</button>
         <button class="tab" type="button" data-tab="history" aria-selected="false">执行记录</button>
       </nav>
 
@@ -112,6 +112,118 @@
           <span class="duplicate-rule rule-identity">同一项目或站点</span> 只是线索，同站的不同页面也会归到一起。
         </p>
         <div id="duplicate-view" class="duplicate-view" aria-label="重复书签分组"></div>
+      </section>
+
+      <section id="ai-panel" class="tab-panel">
+        <div class="section-toolbar">
+          <div>
+            <h2>AI 整理</h2>
+            <p id="ai-summary" class="muted">让模型提议「哪些书签该去哪个目录」，逐组确认后走和批量移动同一条执行通道</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="ai-settings-button" class="secondary" type="button">接口设置</button>
+            <button id="ai-restart-button" class="secondary" type="button" hidden>重新开始</button>
+          </div>
+        </div>
+
+        <p class="ai-legend muted">
+          AI 只提议，不直接改动书签。它<strong>不会删除任何书签</strong>，只做移动和新建目录；
+          判断不了的会留在「未分类」原地不动。执行后可以像批量移动一样一键撤销。
+        </p>
+
+        <form id="ai-config" class="ai-config" hidden>
+          <label class="ai-field">
+            <span>供应商</span>
+            <select id="ai-provider"></select>
+          </label>
+          <label class="ai-field">
+            <span>接口地址</span>
+            <input id="ai-base-url" type="text" list="ai-base-url-presets" placeholder="api.example.com 或完整地址" autocomplete="off" spellcheck="false">
+          </label>
+          <datalist id="ai-base-url-presets"></datalist>
+          <label class="ai-field">
+            <span>API Key</span>
+            <input id="ai-api-key" type="password" placeholder="粘贴你的 key" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="ai-field">
+            <span>模型</span>
+            <div class="ai-model-row">
+              <select id="ai-model-select" disabled>
+                <option value="">先获取模型列表</option>
+              </select>
+              <input id="ai-model" type="text" placeholder="手动填写模型 ID" autocomplete="off" spellcheck="false" hidden>
+              <button id="ai-fetch-models" class="secondary" type="button">获取模型列表</button>
+            </div>
+          </div>
+          <p class="ai-field-hint muted">
+            「获取模型列表」会向该地址申请权限并读取可用模型——能列出来就说明地址、Key 和网络都通了。
+            少数接口（中转、自建网关）不提供模型列表，那时会自动切成手动填写。
+          </p>
+          <p class="ai-field-hint muted">
+            Key 明文存在扩展的本地存储里（网页读不到，但不加密），只发往你填的这个地址。
+          </p>
+          <div class="ai-actions">
+            <span id="ai-config-message" class="validation-message"></span>
+            <button id="ai-config-cancel" class="secondary" type="button">取消</button>
+            <button id="ai-config-save" class="primary" type="submit">保存</button>
+          </div>
+        </form>
+
+        <div id="ai-stage-scope" class="ai-stage" hidden>
+          <div class="ai-stage-head">
+            <h3>① 选择这次要整理的范围</h3>
+            <p class="muted">建议先拿一个小目录试水，确认模型判断得靠谱再全量跑。</p>
+          </div>
+          <div id="ai-scope-tree" class="radio-tree" aria-label="整理范围"></div>
+          <div class="ai-actions">
+            <span id="ai-scope-estimate" class="muted">尚未选择范围</span>
+            <button id="ai-plan-button" class="primary" type="button" disabled>生成分类方案</button>
+          </div>
+        </div>
+
+        <div id="ai-stage-taxonomy" class="ai-stage" hidden>
+          <div class="ai-stage-head">
+            <h3>② 确认目录方案</h3>
+            <p class="muted">这套目录定下来之后，分类阶段只能往这些目录里放。改名、删行都可以；删掉的目录，它本来要收的书签会留在「未分类」。</p>
+          </div>
+          <div id="ai-taxonomy-list" class="ai-taxonomy"></div>
+          <div class="ai-actions">
+            <span id="ai-taxonomy-message" class="validation-message"></span>
+            <button id="ai-taxonomy-back" class="secondary" type="button">返回上一步</button>
+            <button id="ai-classify-button" class="primary" type="button">按这套目录分类</button>
+          </div>
+        </div>
+
+        <div id="ai-stage-progress" class="ai-stage" hidden>
+          <div class="ai-stage-head">
+            <h3>③ 正在分类</h3>
+            <p class="muted">可以随时停止，已经分好的结果会保留。关掉页面也不会丢，下次打开能接着看。</p>
+          </div>
+          <div class="ai-progress"><div id="ai-progress-bar" class="ai-progress-bar"></div></div>
+          <p id="ai-progress-text" class="muted">准备中</p>
+          <div class="ai-actions">
+            <button id="ai-stop-button" class="warning" type="button">停止分类</button>
+            <button id="ai-retry-failed" class="secondary" type="button" hidden>重试失败的批次</button>
+            <button id="ai-goto-review" class="primary" type="button" hidden>查看已分类的结果</button>
+          </div>
+        </div>
+
+        <div id="ai-stage-review" class="ai-stage" hidden>
+          <div class="ai-stage-head">
+            <h3>④ 审阅</h3>
+            <p class="muted">拿不准的排在最前面且默认不勾；其余按目标目录成组，默认勾上并折叠——扫一眼组名和条数就行。</p>
+          </div>
+          <div id="ai-review-view" class="ai-review" aria-label="AI 分类结果"></div>
+          <div class="batch-action-bar">
+            <div class="move-summary">
+              <strong id="ai-review-summary">已确认 0 条</strong>
+            </div>
+            <div class="batch-actions">
+              <label class="ai-inline-check"><input id="ai-backup-first" type="checkbox" checked> 执行前下载备份</label>
+              <button id="ai-execute-button" class="danger" type="button" disabled>执行已确认的</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section id="history-panel" class="tab-panel">
