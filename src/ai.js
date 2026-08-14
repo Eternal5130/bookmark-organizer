@@ -13,6 +13,9 @@
 const MAX_TITLE_LENGTH = 120;
 const MAX_URL_LENGTH = 180;
 export const DEFAULT_BATCH_SIZE = 120;
+// 用户自定义要求的长度上限。给得太松会把每一批的提示词都撑大一截——
+// 分类阶段是按批重复发送的，这里多 1000 字符，几十批下来就是实打实的成本。
+export const MAX_INSTRUCTIONS_LENGTH = 500;
 const TAXONOMY_SAMPLE_LIMIT = 300;
 const TAXONOMY_HOST_LIMIT = 40;
 const MAX_TAXONOMY_FOLDERS = 40;
@@ -28,6 +31,24 @@ function hostOf(url) {
 function clamp(value, limit) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+// 和 clamp 的区别只在于保留换行：用户的额外要求经常是分行写的几条，
+// 压成一行会让「不要新建目录」「视频站进影视」这类并列条目糊在一起。
+function clampMultiline(value, limit) {
+  const text = String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+// 用户的额外要求。放在提示词最后一段并明说优先级更高——通用规则是我们写死的，
+// 用户的要求是针对他自己这堆书签的，冲突时该听后者。为空时整段不出现，不占 token。
+function instructionBlock(instructions) {
+  const text = clampMultiline(instructions, MAX_INSTRUCTIONS_LENGTH);
+  return text ? `用户的额外要求（与上面的通用规则冲突时，以这里为准）：\n${text}` : "";
 }
 
 // ---------------------------------------------------------------- JSON 提取
@@ -147,7 +168,7 @@ const TAXONOMY_SYSTEM = `你在帮用户整理浏览器书签。你的任务是�
 输出格式：
 {"folders":[{"name":"目录名","parentPath":"收藏夹栏","description":"这个目录收什么，一句话"}]}`;
 
-export function buildTaxonomyPrompt({ folders = [], records = [] } = {}) {
+export function buildTaxonomyPrompt({ folders = [], records = [], instructions = "" } = {}) {
   const samples = sampleEvenly(records);
   const hosts = topHosts(records);
 
@@ -159,16 +180,15 @@ export function buildTaxonomyPrompt({ folders = [], records = [] } = {}) {
     ? hosts.map((entry) => `- ${entry.host}：${entry.count} 条`).join("\n")
     : "（无）";
 
-  const user = `用户现有的目录：
-${existing}
-
-这批书签共 ${records.length} 条。出现最多的域名：
-${hostLines}
-
-书签抽样（共 ${samples.length} 条）：
-${bookmarkLines(samples)}
-
-请提出目录方案。`;
+  const user = [
+    `用户现有的目录：\n${existing}`,
+    `这批书签共 ${records.length} 条。出现最多的域名：\n${hostLines}`,
+    `书签抽样（共 ${samples.length} 条）：\n${bookmarkLines(samples)}`,
+    instructionBlock(instructions),
+    "请提出目录方案。"
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   return { system: TAXONOMY_SYSTEM, user };
 }
@@ -233,16 +253,20 @@ const CLASSIFY_SYSTEM = `你在帮用户把书签分类到给定的目录里。
 输出格式：
 {"items":[{"n":1,"key":"t3","confidence":"high","reason":"归类理由"}]}`;
 
-export function buildClassifyPrompt({ taxonomy = [], batch = [] } = {}) {
+export function buildClassifyPrompt({ taxonomy = [], batch = [], instructions = "" } = {}) {
   const folders = taxonomy
     .map((folder) => `- ${folder.key}：${folder.path}${folder.description ? `（${folder.description}）` : ""}`)
     .join("\n");
 
-  const user = `可用的目录：
-${folders}
-
-请给下面 ${batch.length} 条书签分类，n 是书签前面的序号：
-${bookmarkLines(batch)}`;
+  // 额外要求放在书签清单之后。一批一百多行，夹在清单前面容易被淹掉，
+  // 收在最后一段模型更认账。
+  const user = [
+    `可用的目录：\n${folders}`,
+    `请给下面 ${batch.length} 条书签分类，n 是书签前面的序号：\n${bookmarkLines(batch)}`,
+    instructionBlock(instructions)
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   return { system: CLASSIFY_SYSTEM, user };
 }

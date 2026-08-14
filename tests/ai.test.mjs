@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  MAX_INSTRUCTIONS_LENGTH,
   batchBookmarks,
   buildClassifyPrompt,
   buildTaxonomyPrompt,
@@ -199,4 +200,37 @@ test("prompts carry the folder keys and numbered bookmarks the model must echo",
   });
   assert.match(taxonomyPrompt.user, /收藏夹栏（3 条）/);
   assert.match(taxonomyPrompt.user, /a\.example：1 条/);
+});
+
+test("carries the user's extra instructions into both prompts", () => {
+  const batch = [record("aa", "标题甲", "https://a.example")];
+  const instructions = "按用途分，不要按技术栈分\n目录不超过 12 个";
+
+  const taxonomyPrompt = buildTaxonomyPrompt({ folders: [], records: batch, instructions });
+  assert.match(taxonomyPrompt.user, /用户的额外要求/);
+  // 分行写的并列条目要保持分行，压成一行会糊在一起。
+  assert.match(taxonomyPrompt.user, /按用途分，不要按技术栈分\n目录不超过 12 个/);
+  // 要求排在最后一段，紧挨着「请提出目录方案」之前。
+  assert.ok(taxonomyPrompt.user.indexOf("用户的额外要求") > taxonomyPrompt.user.indexOf("书签抽样"));
+
+  const classifyPrompt = buildClassifyPrompt({ taxonomy: TAXONOMY, batch, instructions });
+  assert.match(classifyPrompt.user, /用户的额外要求/);
+  // 一批一百多行，要求必须收在清单之后才不会被淹掉。
+  assert.ok(classifyPrompt.user.indexOf("用户的额外要求") > classifyPrompt.user.indexOf("1. 标题甲"));
+});
+
+test("omits the instruction block entirely when there is nothing to say", () => {
+  const batch = [record("aa", "标题甲", "https://a.example")];
+  for (const instructions of ["", "   \n  ", undefined]) {
+    assert.doesNotMatch(buildTaxonomyPrompt({ records: batch, instructions }).user, /额外要求/);
+    assert.doesNotMatch(buildClassifyPrompt({ taxonomy: TAXONOMY, batch, instructions }).user, /额外要求/);
+  }
+});
+
+test("truncates overlong instructions instead of letting them bloat every batch", () => {
+  const instructions = "很长的要求".repeat(400);
+  const { user } = buildClassifyPrompt({ taxonomy: TAXONOMY, batch: [], instructions });
+  const block = user.slice(user.indexOf("用户的额外要求"));
+  assert.ok(block.length < MAX_INSTRUCTIONS_LENGTH + 100, "截断后应当只剩上限出头的一小段");
+  assert.match(block, /…$/);
 });

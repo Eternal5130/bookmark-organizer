@@ -19,6 +19,11 @@ export const PROVIDER_TYPES = {
 // 改这两个值之前请对照官方文档，不要凭印象。
 const ANTHROPIC_VERSION = "2023-06-01";
 const ANTHROPIC_BROWSER_HEADER = "anthropic-dangerous-direct-browser-access";
+// Anthropic 的 max_tokens 是必填字段，省掉直接 400，所以「不限制」在这一家做不到，
+// 只能给一个够大的值。各家模型的输出上限还不一样，填得比模型上限大同样会 400，
+// 所以这里取的是当前绝大多数 Claude 模型都吃得下的档位。换成支持更长输出的模型
+// 可以往上调——改之前请对照官方文档确认那个模型的上限，不要凭印象。
+const ANTHROPIC_REQUIRED_MAX_TOKENS = 8192;
 // ---------------------------------------------------------------------------
 
 // 预设只提供 base URL，不提供模型名。各家的模型 ID 更新太频繁，内置的默认值
@@ -80,8 +85,12 @@ export function originOf(baseUrl) {
   }
 }
 
-export function buildRequest({ type, baseUrl, apiKey, model, system, user, maxTokens = 4096 }) {
+// maxTokens 不传（或传 0/null）就是「不限制」：OpenAI 兼容那条路直接不发
+// max_tokens，让服务端按模型自己的默认给满。分类一批要吐一百多条 JSON，
+// 写死的上限一旦不够，整批就是被截断 + 解析失败，比多花几个 token 糟得多。
+export function buildRequest({ type, baseUrl, apiKey, model, system, user, maxTokens = null }) {
   const root = normalizeBaseUrl(baseUrl);
+  const limit = Number.isFinite(maxTokens) && maxTokens > 0 ? Math.floor(maxTokens) : null;
 
   if (type === PROVIDER_TYPES.ANTHROPIC) {
     return {
@@ -94,7 +103,8 @@ export function buildRequest({ type, baseUrl, apiKey, model, system, user, maxTo
       },
       body: {
         model,
-        max_tokens: maxTokens,
+        // 这一家省不掉，见文件顶部的常量说明。
+        max_tokens: limit ?? ANTHROPIC_REQUIRED_MAX_TOKENS,
         // Anthropic 的 system 是顶层字段，不是 messages 里的一条。
         system,
         messages: [{ role: "user", content: user }]
@@ -110,7 +120,7 @@ export function buildRequest({ type, baseUrl, apiKey, model, system, user, maxTo
     },
     body: {
       model,
-      max_tokens: maxTokens,
+      ...(limit ? { max_tokens: limit } : {}),
       // 不发 response_format：兼容端点对它的支持参差不齐，不认识的会直接 400。
       // 提示词已经要求只输出 JSON，解析那边也容忍围栏和废话，够用了。
       messages: [

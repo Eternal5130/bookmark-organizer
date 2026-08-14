@@ -81,6 +81,39 @@ test("builds an openai-compatible chat request", () => {
   assert.equal("response_format" in request.body, false);
 });
 
+test("omits max_tokens on openai-compatible when no limit is asked for", () => {
+  const base = {
+    type: PROVIDER_TYPES.OPENAI,
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-test",
+    model: "some-model",
+    system: "你是分类器",
+    user: "请分类"
+  };
+  // 不传、传 null、传 0 都算「不限制」：字段整个不出现，服务端按模型默认给满。
+  for (const maxTokens of [undefined, null, 0]) {
+    const request = buildRequest({ ...base, maxTokens });
+    assert.equal("max_tokens" in request.body, false);
+  }
+});
+
+test("always sends max_tokens on anthropic because the API requires it", () => {
+  const base = {
+    type: PROVIDER_TYPES.ANTHROPIC,
+    baseUrl: "https://api.anthropic.com/v1",
+    apiKey: "sk-ant-test",
+    model: "some-model",
+    system: "你是分类器",
+    user: "请分类"
+  };
+  // 省掉这个字段 Anthropic 会直接 400，所以「不限制」在这一家退化成一个大默认值。
+  const unlimited = buildRequest(base);
+  assert.equal(typeof unlimited.body.max_tokens, "number");
+  assert.ok(unlimited.body.max_tokens > 0);
+  // 显式给了值就照给的来。
+  assert.equal(buildRequest({ ...base, maxTokens: 1024 }).body.max_tokens, 1024);
+});
+
 test("builds an anthropic messages request with system hoisted out", () => {
   const request = buildRequest({
     type: PROVIDER_TYPES.ANTHROPIC,

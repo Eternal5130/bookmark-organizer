@@ -15,6 +15,15 @@
         <p id="sync-status" class="muted">正在读取 Edge 收藏夹</p>
       </div>
       <div class="header-actions">
+        <label class="header-select">
+          <span>显示</span>
+          <select id="row-lines" aria-label="列表每行最多显示几行">
+            <option value="1">单行</option>
+            <option value="2">两行</option>
+            <option value="3">三行</option>
+            <option value="full">完整</option>
+          </select>
+        </label>
         <button id="refresh-button" class="secondary" type="button">刷新</button>
         <button id="backup-button" class="secondary" type="button">下载备份</button>
         <button id="undo-button" class="warning" type="button" disabled>撤销上次操作</button>
@@ -175,6 +184,10 @@
             <p class="muted">建议先拿一个小目录试水，确认模型判断得靠谱再全量跑。</p>
           </div>
           <div id="ai-scope-tree" class="radio-tree" aria-label="整理范围"></div>
+          <label class="ai-instructions">
+            <span>额外要求（可选，会随提示词一起发出；保存后下次仍然生效）</span>
+            <textarea id="ai-instructions-scope" rows="2" maxlength="500" spellcheck="false" placeholder="例如：按用途分，不要按技术栈分；目录不超过 12 个；AI 相关的单独开一个"></textarea>
+          </label>
           <div class="ai-actions">
             <span id="ai-scope-estimate" class="muted">尚未选择范围</span>
             <button id="ai-plan-button" class="primary" type="button" disabled>生成分类方案</button>
@@ -184,9 +197,13 @@
         <div id="ai-stage-taxonomy" class="ai-stage" hidden>
           <div class="ai-stage-head">
             <h3>② 确认目录方案</h3>
-            <p class="muted">这套目录定下来之后，分类阶段只能往这些目录里放。改名、删行都可以；删掉的目录，它本来要收的书签会留在「未分类」。</p>
+            <p class="muted">这套目录定下来之后，分类阶段只能往这些目录里放。改名、删行都可以；删掉的目录，它本来要收的书签会留在「未分类」。中间那栏的说明会原样发给模型——把「收什么、不收什么」写清楚，分类会明显更准。</p>
           </div>
           <div id="ai-taxonomy-list" class="ai-taxonomy"></div>
+          <label class="ai-instructions">
+            <span>额外要求（可选，两个阶段共用一份）</span>
+            <textarea id="ai-instructions-taxonomy" rows="2" maxlength="500" spellcheck="false" placeholder="例如：视频站一律进「影视」；标题里带 doc/docs 的当文档看"></textarea>
+          </label>
           <div class="ai-actions">
             <span id="ai-taxonomy-message" class="validation-message"></span>
             <button id="ai-taxonomy-back" class="secondary" type="button">返回上一步</button>

@@ -13,6 +13,7 @@ import {
 } from "./src/core.js";
 import {
   DEFAULT_BATCH_SIZE,
+  MAX_INSTRUCTIONS_LENGTH,
   batchBookmarks,
   buildClassifyPrompt,
   buildTaxonomyPrompt,
@@ -36,6 +37,7 @@ import {
 
 const elements = {
   syncStatus: document.querySelector("#sync-status"),
+  rowLines: document.querySelector("#row-lines"),
   bookmarkCount: document.querySelector("#bookmark-count"),
   folderCount: document.querySelector("#folder-count"),
   selectedCount: document.querySelector("#selected-count"),
@@ -92,6 +94,8 @@ const elements = {
   aiScopeTree: document.querySelector("#ai-scope-tree"),
   aiScopeEstimate: document.querySelector("#ai-scope-estimate"),
   aiPlanButton: document.querySelector("#ai-plan-button"),
+  aiInstructionsScope: document.querySelector("#ai-instructions-scope"),
+  aiInstructionsTaxonomy: document.querySelector("#ai-instructions-taxonomy"),
   aiStageTaxonomy: document.querySelector("#ai-stage-taxonomy"),
   aiTaxonomyList: document.querySelector("#ai-taxonomy-list"),
   aiTaxonomyMessage: document.querySelector("#ai-taxonomy-message"),
@@ -121,14 +125,13 @@ const TRANSACTION_LIMIT = 5;
 const PERSIST_EVERY = 25;
 const SEARCH_DEBOUNCE_MS = 140;
 const SELECTION_SAVE_DEBOUNCE_MS = 400;
+// 列表每行最多显示几行。纯显示偏好，和书签数据无关，单独存一个 key。
+const ROW_LINE_CHOICES = ["1", "2", "3", "full"];
 // 自己引发的书签事件会晚于 setBusy(false) 到达，留一个短窗口避免误报「外部改动」。
 const SELF_CHANGE_GRACE_MS = 800;
 // 分类失败时的重试次数与退避起点。只对 429 和 5xx 生效。
 const AI_MAX_ATTEMPTS = 3;
 const AI_RETRY_BASE_MS = 1200;
-// 目录方案的回复短，分类的回复每条书签一行，给的余量按批大小走。
-const AI_TAXONOMY_MAX_TOKENS = 4096;
-const AI_CLASSIFY_MAX_TOKENS = 8192;
 
 const state = {
   tree: null,
@@ -142,6 +145,7 @@ const state = {
   expandedSourceIds: new Set(),
   expandedTargetIds: new Set(),
   initializedExpansion: false,
+  rowLines: "1",
   plan: null,
   history: [],
   expandedHistoryIds: new Set(),
@@ -156,6 +160,9 @@ const state = {
   ai: {
     // {presetId, type, baseUrl, apiKey, model}，未配置时为 null。
     config: null,
+    // 用户手写的额外要求，两个阶段共用一份。这是长期偏好而不是本次会话的状态，
+    // 所以单独存一个 key，「重新开始」不会把它清掉。
+    instructions: "",
     // scope | taxonomy | progress | review
     stage: "scope",
     // null 表示整个收藏夹。
@@ -193,6 +200,13 @@ function showToast(message, type = "normal") {
 
 function folderRecord(folderId) {
   return state.index?.recordById.get(folderId) ?? null;
+}
+
+// 行数上限走 CSS 变量，不动任何渲染逻辑——挂在 body 上，四个列表一起跟着变。
+function applyRowLines(value) {
+  state.rowLines = ROW_LINE_CHOICES.includes(value) ? value : "1";
+  document.body.dataset.rowLines = state.rowLines;
+  elements.rowLines.value = state.rowLines;
 }
 
 function selectedTarget() {
@@ -1519,6 +1533,22 @@ function aiConfigured() {
   return Boolean(config?.baseUrl && config?.apiKey && config?.model);
 }
 
+const persistAiInstructions = debounce(() => {
+  chrome.storage.local.set({ aiInstructions: state.ai.instructions }).catch(() => {});
+}, SELECTION_SAVE_DEBOUNCE_MS);
+
+// 两个阶段各摆一个输入框，但共用同一份值。回填时跳过正在输入的那个，
+// 否则光标每敲一下就被自己写回去的值弹到末尾。
+function setAiInstructions(value, source = null) {
+  state.ai.instructions = String(value ?? "").slice(0, MAX_INSTRUCTIONS_LENGTH);
+  for (const box of [elements.aiInstructionsScope, elements.aiInstructionsTaxonomy]) {
+    if (box !== source) {
+      box.value = state.ai.instructions;
+    }
+  }
+  persistAiInstructions();
+}
+
 function activeTaxonomy() {
   return state.ai.taxonomy.filter((folder) => !state.ai.droppedFolders.has(folder.key));
 }
@@ -1548,6 +1578,8 @@ function updateAiControls() {
   elements.aiSettingsButton.disabled = blocked;
   elements.aiRestartButton.disabled = blocked;
   elements.aiPlanButton.disabled = blocked || scopeCount === 0;
+  elements.aiInstructionsScope.disabled = blocked;
+  elements.aiInstructionsTaxonomy.disabled = blocked;
   elements.aiTaxonomyBack.disabled = blocked;
   elements.aiClassifyButton.disabled = blocked || activeTaxonomy().length === 0;
   elements.aiStopButton.disabled = !state.ai.running;
@@ -1778,12 +1810,12 @@ function delay(ms, signal) {
 
 // 4xx 一律不重试——key 错了、模型名不存在，重试多少次都是同一个错误，
 // 只会白白多烧几次。429 和 5xx 退避重试。
-async function callModel({ system, user, maxTokens, signal }) {
+async function callModel({ system, user, signal }) {
   if (!state.ai.config) {
     throw new Error("还没有配置接口");
   }
   const { type } = state.ai.config;
-  const request = buildRequest({ ...state.ai.config, system, user, maxTokens });
+  const request = buildRequest({ ...state.ai.config, system, user });
   let lastMessage = "请求失败";
 
   for (let attempt = 1; attempt <= AI_MAX_ATTEMPTS; attempt += 1) {
@@ -1905,11 +1937,14 @@ async function aiGenerateTaxonomy() {
 
   try {
     const folders = state.index?.folders ?? [];
-    const { system, user } = buildTaxonomyPrompt({ folders, records });
+    const { system, user } = buildTaxonomyPrompt({
+      folders,
+      records,
+      instructions: state.ai.instructions
+    });
     const text = await callModel({
       system,
       user,
-      maxTokens: AI_TAXONOMY_MAX_TOKENS,
       signal: state.ai.abort.signal
     });
     const result = parseTaxonomyResponse(text, folders);
@@ -1985,10 +2020,23 @@ function renderAiTaxonomy() {
       saveAiSession();
     });
 
-    const description = document.createElement("span");
+    // 这一栏会原样进分类提示词（见 buildClassifyPrompt），所以是最便宜的一根
+    // 调节杆：写清楚「收什么、不收什么」就能改变分类行为，不用多花一次调用。
+    const description = document.createElement("input");
+    description.type = "text";
     description.className = "ai-taxonomy-desc";
-    description.textContent = folder.description || "";
-    description.title = folder.description || "";
+    description.value = folder.description || "";
+    description.maxLength = 120;
+    description.placeholder = "这个目录收什么（会发给模型）";
+    description.disabled = dropped || state.busy || state.ai.running;
+    description.title = folder.description || "写清楚收什么、不收什么，分类时模型会照着这句判断";
+    description.setAttribute("aria-label", `目录 ${folder.name} 的说明`);
+    description.addEventListener("change", () => {
+      folder.description = description.value.replace(/\s+/g, " ").trim().slice(0, 120);
+      description.value = folder.description;
+      description.title = folder.description || "写清楚收什么、不收什么，分类时模型会照着这句判断";
+      saveAiSession();
+    });
 
     const parent = document.createElement("span");
     parent.className = "ai-taxonomy-parent";
@@ -2057,8 +2105,12 @@ async function aiRunClassification({ retryOnly = false } = {}) {
       }
       const batch = batches[batchIndex];
       try {
-        const { system, user } = buildClassifyPrompt({ taxonomy, batch });
-        const text = await callModel({ system, user, maxTokens: AI_CLASSIFY_MAX_TOKENS, signal });
+        const { system, user } = buildClassifyPrompt({
+          taxonomy,
+          batch,
+          instructions: state.ai.instructions
+        });
+        const text = await callModel({ system, user, signal });
         const result = parseClassifyResponse(text, batch, taxonomy);
         state.ai.batchResults[batchIndex] = {
           assignments: result.assignments,
@@ -2459,6 +2511,9 @@ function bindAiEvents() {
   elements.aiConfigCancel.addEventListener("click", closeAiConfig);
   elements.aiConfig.addEventListener("submit", saveAiConfig);
   elements.aiPlanButton.addEventListener("click", aiGenerateTaxonomy);
+  for (const box of [elements.aiInstructionsScope, elements.aiInstructionsTaxonomy]) {
+    box.addEventListener("input", () => setAiInstructions(box.value, box));
+  }
   elements.aiTaxonomyBack.addEventListener("click", () => setAiStage("scope"));
   elements.aiClassifyButton.addEventListener("click", () => aiRunClassification());
   elements.aiStopButton.addEventListener("click", () => state.ai.abort?.abort());
@@ -2478,6 +2533,10 @@ function bindAiEvents() {
 function bindEvents() {
   bindTabs();
   bindAiEvents();
+  elements.rowLines.addEventListener("change", () => {
+    applyRowLines(elements.rowLines.value);
+    chrome.storage.local.set({ rowLines: state.rowLines }).catch(() => {});
+  });
   elements.sourceSearch.addEventListener("input", debounce(renderSourceTree, SEARCH_DEBOUNCE_MS));
   elements.targetSearch.addEventListener("input", debounce(renderTargetTree, SEARCH_DEBOUNCE_MS));
   elements.selectFilteredButton.addEventListener("click", () => {
@@ -2560,7 +2619,9 @@ async function init() {
       "batchRecentTargetIds",
       "batchSelectedIds",
       "batchTargetId",
+      "rowLines",
       "aiConfig",
+      "aiInstructions",
       "aiSession"
     ]);
     state.history = Array.isArray(stored.history) ? stored.history : [];
@@ -2568,7 +2629,9 @@ async function init() {
     state.recentTargetIds = Array.isArray(stored.batchRecentTargetIds) ? stored.batchRecentTargetIds : [];
     state.selectedIds = new Set(Array.isArray(stored.batchSelectedIds) ? stored.batchSelectedIds : []);
     state.selectedTargetId = stored.batchTargetId ?? null;
+    applyRowLines(stored.rowLines);
     state.ai.config = stored.aiConfig ?? null;
+    setAiInstructions(stored.aiInstructions ?? "");
     readAiSession(stored);
     if (!Array.isArray(stored.transactions)) {
       await persistTransactions();
