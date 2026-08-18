@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildFolderIndex,
   countDescendants,
+  findCoveredFolders,
   findDuplicateBookmarks,
   findFolder,
   findUndoTarget,
@@ -13,6 +14,7 @@ import {
   orderOperationsForRollback,
   planBookmarkMoves,
   planGroupedMoves,
+  selectScopeRecords,
   treeToNetscapeHtml
 } from "../src/core.js";
 
@@ -63,6 +65,47 @@ test("flattens bookmarks with their folder paths and ancestors", () => {
   assert.equal(records.length, 3);
   assert.equal(records[0].folderPath, "收藏夹栏 > 娱乐 > 杂类 > AI相关");
   assert.deepEqual(records[0].folderIds, ["1", "2", "3", "4"]);
+});
+
+// 范围选择：sampleTree 的形状是
+//   1 收藏夹栏 ├ 2 娱乐 > 3 杂类 ├ 4 AI相关(书签5)
+//             │                  └ 6 SD(书签7)
+//             └ 8 目标(书签9)
+function scopeIds(records) {
+  return records.map((record) => record.node.id);
+}
+
+test("selects scope records across several folders", () => {
+  const records = flattenBookmarks(sampleTree());
+  assert.deepEqual(scopeIds(selectScopeRecords(records, [])), ["5", "7", "9"], "不选目录时是全部书签");
+  assert.deepEqual(scopeIds(selectScopeRecords(records, ["4"])), ["5"]);
+  // 这是多选真正要解决的场景：4 在「娱乐 > 杂类」下，8 在收藏夹栏下，父级不同。
+  assert.deepEqual(scopeIds(selectScopeRecords(records, ["4", "8"])), ["5", "9"]);
+  assert.deepEqual(scopeIds(selectScopeRecords(records, ["3"])), ["5", "7"], "选中目录含整棵子树");
+});
+
+test("scope selection never yields a bookmark twice", () => {
+  const records = flattenBookmarks(sampleTree());
+  const nested = selectScopeRecords(records, ["3", "4", "6"]);
+  assert.deepEqual(scopeIds(nested), ["5", "7"], "父目录和子目录同时选中不应重复计入");
+  assert.deepEqual(nested, selectScopeRecords(records, ["3"]), "结果应与只选父目录一致");
+});
+
+test("scope selection tolerates unknown folder ids", () => {
+  const records = flattenBookmarks(sampleTree());
+  assert.deepEqual(scopeIds(selectScopeRecords(records, ["gone"])), []);
+  assert.deepEqual(scopeIds(selectScopeRecords(records, ["gone", "8"])), ["9"]);
+});
+
+test("marks folders already covered by a selected ancestor", () => {
+  const folders = buildFolderIndex(sampleTree()).folders;
+  assert.deepEqual(findCoveredFolders(folders, []), new Set(), "没选目录时无人被覆盖");
+  assert.deepEqual(findCoveredFolders(folders, ["3"]), new Set(["4", "6"]));
+  assert.deepEqual(findCoveredFolders(folders, ["1"]), new Set(["2", "3", "4", "6", "8"]));
+  // 8 和 2 同深度，走出 2 那棵子树之后覆盖必须失效。
+  assert.deepEqual(findCoveredFolders(folders, ["2"]), new Set(["3", "4", "6"]));
+  assert.deepEqual(findCoveredFolders(folders, ["4", "8"]), new Set(), "互不包含的目录谁也不覆盖谁");
+  assert.deepEqual(findCoveredFolders(folders, ["3", "4"]), new Set(["4", "6"]), "自己被覆盖时不再另起一段覆盖");
 });
 
 test("plans selected bookmark moves into an existing folder", () => {

@@ -181,9 +181,10 @@
         <div id="ai-stage-scope" class="ai-stage" hidden>
           <div class="ai-stage-head">
             <h3>① 选择这次要整理的范围</h3>
-            <p class="muted">建议先拿一个小目录试水，确认模型判断得靠谱再全量跑。</p>
+            <p class="muted">可以勾多个目录，比如分散在不同父级下的几个。建议先拿一个小目录试水，确认模型判断得靠谱再全量跑。</p>
           </div>
-          <div id="ai-scope-tree" class="radio-tree" aria-label="整理范围"></div>
+          <input id="ai-scope-search" class="ai-scope-search" type="search" spellcheck="false" placeholder="筛选目录，可输入完整路径" aria-label="筛选整理范围" />
+          <div id="ai-scope-tree" class="check-tree" aria-label="整理范围"></div>
           <label class="ai-instructions">
             <span>额外要求（可选，会随提示词一起发出；保存后下次仍然生效）</span>
             <textarea id="ai-instructions-scope" rows="2" maxlength="500" spellcheck="false" placeholder="例如：按用途分，不要按技术栈分；目录不超过 12 个；AI 相关的单独开一个"></textarea>

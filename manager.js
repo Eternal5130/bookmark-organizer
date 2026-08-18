@@ -1,6 +1,7 @@
 import {
   buildFolderIndex,
   countDescendants,
+  findCoveredFolders,
   findDuplicateBookmarks,
   findFolder,
   findUndoTarget,
@@ -9,6 +10,7 @@ import {
   parsePath,
   planBookmarkMoves,
   planGroupedMoves,
+  selectScopeRecords,
   treeToNetscapeHtml
 } from "./src/core.js";
 import {
@@ -91,6 +93,7 @@ const elements = {
   aiConfigMessage: document.querySelector("#ai-config-message"),
   aiConfigCancel: document.querySelector("#ai-config-cancel"),
   aiStageScope: document.querySelector("#ai-stage-scope"),
+  aiScopeSearch: document.querySelector("#ai-scope-search"),
   aiScopeTree: document.querySelector("#ai-scope-tree"),
   aiScopeEstimate: document.querySelector("#ai-scope-estimate"),
   aiPlanButton: document.querySelector("#ai-plan-button"),
@@ -165,8 +168,10 @@ const state = {
     instructions: "",
     // scope | taxonomy | progress | review
     stage: "scope",
-    // null 表示整个收藏夹。
-    scopeFolderId: null,
+    // 空集合表示整个收藏夹。允许多选：想整理的常常是分散在不同父级下的几个目录，
+    // 一个一个跑太碎，全量跑又太大。同时选中父目录和它的子目录也不会出问题，
+    // 取书签时按扁平表去重，等价于只选了父目录（见 selectScopeRecords）。
+    scopeFolderIds: new Set(),
     taxonomy: [],
     droppedFolders: new Set(),
     // 按批号存每批的结果：{assignments, unclassifiedIds, failed}。
@@ -1115,6 +1120,9 @@ async function refreshBookmarks({ invalidate = true, targetId = state.selectedTa
   // 审阅期间书签可能被别处删掉。这里一并剔除，免得陈旧的 id 带到执行前的
   // 计划里，让整次 AI 整理因为一条已经不存在的书签而失败。
   state.ai.checkedIds = new Set([...state.ai.checkedIds].filter((bookmarkId) => liveBookmarkIds.has(bookmarkId)));
+  // 目录也可能在别处被删掉。留着一个不存在的 id 只会让范围静悄悄地少一块，
+  // 界面上还看不出来，不如直接剔除。
+  state.ai.scopeFolderIds = new Set([...state.ai.scopeFolderIds].filter((folderId) => folderRecord(folderId)));
   state.selectedTargetId = folderRecord(targetId) ? targetId : null;
   state.recentTargetIds = state.recentTargetIds.filter((folderId) => folderRecord(folderId)).slice(0, 8);
   if (!state.initializedExpansion) {
@@ -1578,6 +1586,7 @@ function updateAiControls() {
   elements.aiSettingsButton.disabled = blocked;
   elements.aiRestartButton.disabled = blocked;
   elements.aiPlanButton.disabled = blocked || scopeCount === 0;
+  elements.aiScopeSearch.disabled = blocked;
   elements.aiInstructionsScope.disabled = blocked;
   elements.aiInstructionsTaxonomy.disabled = blocked;
   elements.aiTaxonomyBack.disabled = blocked;
@@ -1859,50 +1868,80 @@ async function callModel({ system, user, signal }) {
 // ------------------------------------------------------------ ① 范围
 
 function aiScopeRecords() {
-  const scopeId = state.ai.scopeFolderId;
-  if (!scopeId) {
-    return state.bookmarks;
-  }
-  return state.bookmarks.filter((record) => record.folderIds.includes(scopeId));
+  return selectScopeRecords(state.bookmarks, state.ai.scopeFolderIds);
 }
 
-function createAiScopeRow(folderId, title, count, depth) {
+// covered 的行照样显示为勾中——那些书签确实在范围里，只是不是这一行带进来的。
+// 这时候不去偷偷取消它自己的勾选：等上级被取消，它原来的选择还能露出来。
+function createAiScopeRow(folderId, title, count, depth, { covered = false, hint = "", path = "" } = {}) {
   const row = document.createElement("label");
-  const selected = state.ai.scopeFolderId === folderId;
-  row.className = `target-leaf${selected ? " selected" : ""}`;
+  const selected = folderId === null
+    ? state.ai.scopeFolderIds.size === 0
+    : state.ai.scopeFolderIds.has(folderId) || covered;
+  row.className = `target-leaf${selected ? " selected" : ""}${covered ? " covered" : ""}`;
   row.style.paddingLeft = `${7 + depth * 18}px`;
-  const radio = document.createElement("input");
-  radio.type = "radio";
-  radio.name = "ai-scope";
-  radio.checked = selected;
-  radio.disabled = state.busy || state.ai.running;
-  radio.addEventListener("change", () => {
-    state.ai.scopeFolderId = folderId;
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = selected;
+  box.disabled = state.busy || state.ai.running || covered;
+  box.addEventListener("change", () => {
+    // 每次都从 state 上取：刷新书签时这个集合会被整个换掉。
+    const ids = state.ai.scopeFolderIds;
+    if (folderId === null) {
+      // 「全部书签」不是目录的平级选项，而是「一个都没选」这个状态本身。
+      // 取消勾它没有意义，重绘后它会照旧亮着。
+      ids.clear();
+    } else if (ids.has(folderId)) {
+      ids.delete(folderId);
+    } else {
+      ids.add(folderId);
+    }
     renderAiScopeTree();
     saveAiSession();
   });
   const name = document.createElement("span");
   name.className = "tree-title";
   name.textContent = title;
-  name.title = title;
+  name.title = path || title;
   const meta = document.createElement("span");
   meta.className = "tree-meta";
-  meta.textContent = `${count} 条`;
-  row.append(radio, name, meta);
+  meta.textContent = hint ? `${count} 条 · ${hint}` : `${count} 条`;
+  row.append(box, name, meta);
   return row;
 }
 
-// 平铺加缩进，不做可折叠树：这一步只是选一个范围，点开点关反而碍事。
+// 平铺加缩进，不做可折叠树：这一步只是圈范围，点开点关反而碍事。
+// 带筛选词时改成平铺全路径——只命中深层目录的话，缩进没了上级反而误导。
 function renderAiScopeTree() {
   if (!state.tree) {
     return;
   }
+  const query = elements.aiScopeSearch.value.trim().toLocaleLowerCase("zh-CN");
+  const folders = state.index?.folders ?? [];
+  const covered = findCoveredFolders(folders, state.ai.scopeFolderIds);
   const fragment = document.createDocumentFragment();
+  // 「全部书签」始终留着：筛选之后它就是那个「我选错了，重来」的出口。
   fragment.append(createAiScopeRow(null, "全部书签", state.bookmarks.length, 0));
-  for (const folder of state.index?.folders ?? []) {
+
+  let shown = 0;
+  for (const folder of folders) {
+    if (query && !folder.path.toLocaleLowerCase("zh-CN").includes(query)) {
+      continue;
+    }
+    shown += 1;
+    const isCovered = covered.has(folder.node.id);
     fragment.append(
-      createAiScopeRow(folder.node.id, folder.node.title, folder.counts.bookmarks, folder.parts.length)
+      createAiScopeRow(
+        folder.node.id,
+        query ? folder.path : folder.node.title,
+        folder.counts.bookmarks,
+        query ? 0 : folder.parts.length,
+        { covered: isCovered, hint: isCovered ? "已被上级包含" : "", path: folder.path }
+      )
     );
+  }
+  if (query && !shown) {
+    fragment.append(emptyState("没有匹配的目录"));
   }
   elements.aiScopeTree.replaceChildren(fragment);
 
@@ -1912,8 +1951,11 @@ function renderAiScopeTree() {
     (total, record) => total + estimateTokens(record.node.title) + estimateTokens(record.node.url),
     0
   );
+  // 选中数报的是用户实际勾的目录，被上级覆盖的那些不重复计入。
+  const picked = [...state.ai.scopeFolderIds].filter((folderId) => !covered.has(folderId)).length;
+  const scopeLabel = picked ? `已选 ${picked} 个目录` : "整个收藏夹";
   elements.aiScopeEstimate.textContent = records.length
-    ? `本次 ${records.length} 条 · 分 ${batches} 批 · 约 ${Math.max(1, Math.round(tokens / 1000))}k tokens`
+    ? `${scopeLabel} · 本次 ${records.length} 条 · 分 ${batches} 批 · 约 ${Math.max(1, Math.round(tokens / 1000))}k tokens`
     : "这个范围里没有书签";
   updateAiControls();
 }
@@ -2456,7 +2498,7 @@ async function saveAiSession() {
     await chrome.storage.local.set({
       aiSession: {
         stage: state.ai.stage,
-        scopeFolderId: state.ai.scopeFolderId,
+        scopeFolderIds: [...state.ai.scopeFolderIds],
         taxonomy: state.ai.taxonomy,
         droppedFolders: [...state.ai.droppedFolders],
         batchResults: state.ai.batchResults,
@@ -2478,7 +2520,12 @@ function readAiSession(stored) {
   state.ai.stage = ["scope", "taxonomy", "progress", "review"].includes(session.stage)
     ? session.stage
     : "scope";
-  state.ai.scopeFolderId = session.scopeFolderId ?? null;
+  // 旧版本存的是单个 scopeFolderId，读回来当成只勾了那一个目录。
+  state.ai.scopeFolderIds = new Set(
+    Array.isArray(session.scopeFolderIds)
+      ? session.scopeFolderIds
+      : [session.scopeFolderId].filter(Boolean)
+  );
   state.ai.taxonomy = Array.isArray(session.taxonomy) ? session.taxonomy : [];
   state.ai.droppedFolders = new Set(Array.isArray(session.droppedFolders) ? session.droppedFolders : []);
   state.ai.batchResults = session.batchResults && typeof session.batchResults === "object" ? session.batchResults : {};
@@ -2511,6 +2558,7 @@ function bindAiEvents() {
   elements.aiConfigCancel.addEventListener("click", closeAiConfig);
   elements.aiConfig.addEventListener("submit", saveAiConfig);
   elements.aiPlanButton.addEventListener("click", aiGenerateTaxonomy);
+  elements.aiScopeSearch.addEventListener("input", debounce(renderAiScopeTree, SEARCH_DEBOUNCE_MS));
   for (const box of [elements.aiInstructionsScope, elements.aiInstructionsTaxonomy]) {
     box.addEventListener("input", () => setAiInstructions(box.value, box));
   }

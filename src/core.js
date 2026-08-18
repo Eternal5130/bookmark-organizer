@@ -93,6 +93,47 @@ export function flattenBookmarks(tree) {
   return bookmarks;
 }
 
+// ---------------------------------------------------------------- 范围选择
+
+// 取若干个目录（含各自的整棵子树）里的书签。空集合表示不限范围，返回全部。
+//
+// 之所以在扁平记录表上做 some 过滤，而不是把每个目录的子树各取一份再拼起来：
+// 一条书签只可能通过一次筛选，去重是免费的。于是「同时选中父目录和它的子目录」
+// 不会把那批书签发两遍，结果与只选父目录完全一致，界面上就不必禁止这种勾选。
+export function selectScopeRecords(records, folderIds) {
+  const ids = folderIds instanceof Set ? folderIds : new Set(folderIds ?? []);
+  if (!ids.size) {
+    return [...records];
+  }
+  return records.filter((record) => record.folderIds.some((id) => ids.has(id)));
+}
+
+// 哪些目录已经被某个选中的上级目录覆盖——勾了也不会多带进来任何书签，
+// 界面据此把它们标灰。folders 是 buildFolderIndex 的前序遍历结果，因此只需记住
+// 「当前所处的被覆盖子树起于哪一层」，单趟扫描即可，不用挨个向上查父目录。
+export function findCoveredFolders(folders, folderIds) {
+  const ids = folderIds instanceof Set ? folderIds : new Set(folderIds ?? []);
+  const covered = new Set();
+  if (!ids.size) {
+    return covered;
+  }
+
+  let coveredDepth = Infinity;
+  for (const folder of folders) {
+    const depth = folder.parts.length;
+    // 深度回到覆盖点或更浅，说明已经走出那棵子树了。
+    if (depth <= coveredDepth) {
+      coveredDepth = Infinity;
+    }
+    if (depth > coveredDepth) {
+      covered.add(folder.node.id);
+    } else if (ids.has(folder.node.id)) {
+      coveredDepth = depth;
+    }
+  }
+  return covered;
+}
+
 // 只出现在跟踪场景、不影响页面内容的参数。这里保持克制：像 id / p / t / from 这种
 // 在不同站点含义不同，一律不动，免得把两个真正不同的页面并成一条。
 const TRACKING_PARAMS = new Set([
