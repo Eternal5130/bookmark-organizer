@@ -293,10 +293,11 @@ function updateSummaries() {
   elements.selectedCount.textContent = state.selectedIds.size.toLocaleString("zh-CN");
   elements.plannedCount.textContent = state.plan ? state.plan.totals.bookmarks.toLocaleString("zh-CN") : "-";
   elements.batchSummary.textContent = `${state.selectedIds.size} 条已选择 · 当前搜索 ${searchCount} 条`;
-  elements.targetSummary.textContent = target?.path ?? "尚未选择目标目录";
+  elements.targetSummary.textContent = target ? `当前：${target.path}` : "尚未选择目标目录";
+  elements.targetSummary.classList.toggle("selected", Boolean(target));
   elements.targetSummary.title = target?.path ?? "";
   elements.moveSelectionSummary.textContent = `已选择 ${state.selectedIds.size} 条`;
-  elements.moveTargetSummary.textContent = target?.path ?? "尚未选择目标目录";
+  elements.moveTargetSummary.textContent = target ? `移至 ${target.path}` : "尚未选择目标目录";
   elements.moveTargetSummary.title = target?.path ?? "";
   elements.selectFilteredButton.disabled = state.busy || searchCount === 0;
   elements.clearSelectionButton.disabled = state.busy || state.selectedIds.size === 0;

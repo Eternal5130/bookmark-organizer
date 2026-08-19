@@ -8,7 +8,7 @@
   </head>
   <body>
     <header class="app-header">
-      <div>
+      <div class="header-left">
         <div class="brand-row">
           <h1>书签管理器</h1>
         </div>
@@ -16,7 +16,7 @@
       </div>
       <div class="header-actions">
         <label class="header-select">
-          <span>显示</span>
+          <span>显示：</span>
           <select id="row-lines" aria-label="列表每行最多显示几行">
             <option value="1">单行</option>
             <option value="2">两行</option>
@@ -33,19 +33,20 @@
     <main>
       <div id="notices" class="notices" hidden></div>
 
-      <section class="metrics" aria-label="书签概况">
-        <div><span id="bookmark-count" class="metric-value">-</span><span class="metric-label">书签</span></div>
-        <div><span id="folder-count" class="metric-value">-</span><span class="metric-label">目录</span></div>
-        <div><span id="selected-count" class="metric-value">0</span><span class="metric-label">已选择</span></div>
-        <div><span id="planned-count" class="metric-value">-</span><span class="metric-label">计划移动</span></div>
-      </section>
-
-      <nav class="tabs" aria-label="视图">
-        <button class="tab active" type="button" data-tab="batch" aria-selected="true">批量移动</button>
-        <button class="tab" type="button" data-tab="duplicates" aria-selected="false">重复书签</button>
-        <button class="tab" type="button" data-tab="ai" aria-selected="false">AI 整理</button>
-        <button class="tab" type="button" data-tab="history" aria-selected="false">执行记录</button>
-      </nav>
+      <div class="nav-bar">
+        <nav class="tabs" aria-label="视图">
+          <button class="tab active" type="button" data-tab="batch" aria-selected="true">批量移动</button>
+          <button class="tab" type="button" data-tab="duplicates" aria-selected="false">重复书签</button>
+          <button class="tab" type="button" data-tab="ai" aria-selected="false">AI 整理</button>
+          <button class="tab" type="button" data-tab="history" aria-selected="false">执行记录</button>
+        </nav>
+        <section class="metrics" aria-label="书签概况">
+          <div><span class="metric-label">书签总数</span><span id="bookmark-count" class="metric-value">-</span></div>
+          <div><span class="metric-label">目录</span><span id="folder-count" class="metric-value">-</span></div>
+          <div><span class="metric-label">已选择</span><span id="selected-count" class="metric-value">0</span></div>
+          <div class="planned-metric"><span class="metric-label">计划移动</span><span id="planned-count" class="metric-value">-</span></div>
+        </section>
+      </div>
 
       <section id="batch-panel" class="tab-panel active">
         <div class="tree-workspace">
@@ -56,8 +57,12 @@
                 <p id="batch-summary" class="muted">尚未选择书签</p>
               </div>
               <div class="toolbar-actions compact-actions">
-                <button id="expand-source-button" class="secondary" type="button">展开全部</button>
-                <button id="collapse-source-button" class="secondary" type="button">收起全部</button>
+                <button id="expand-source-button" class="icon-button secondary" type="button" title="全部展开" aria-label="全部展开">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                </button>
+                <button id="collapse-source-button" class="icon-button secondary" type="button" title="全部收起" aria-label="全部收起">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+                </button>
               </div>
             </div>
             <div class="pane-filter">
@@ -75,13 +80,15 @@
                 <p id="target-summary" class="muted">尚未选择目标目录</p>
               </div>
               <div class="toolbar-actions compact-actions">
-                <button id="expand-target-button" class="secondary" type="button">展开全部</button>
-                <button id="collapse-target-button" class="secondary" type="button">收起全部</button>
+                <button id="expand-target-button" class="target-tree-helper" type="button" aria-label="全部展开">展开全部</button>
+                <button id="collapse-target-button" class="target-tree-helper" type="button" aria-label="全部收起">收起全部</button>
+                <button id="new-folder-toggle" class="icon-button secondary" type="button" disabled title="新建子目录" aria-label="新建子目录">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
               </div>
             </div>
             <div class="pane-filter target-filter">
               <input id="target-search" type="search" placeholder="搜索目标目录">
-              <button id="new-folder-toggle" class="secondary" type="button" disabled>新建子目录</button>
             </div>
             <form id="new-folder-form" class="manager-new-folder" hidden>
               <input id="new-folder-name" type="text" maxlength="80" placeholder="目录名称" autocomplete="off">
@@ -101,8 +108,8 @@
           </div>
           <div class="batch-actions">
             <div id="validation-message" class="validation-message">尚未预览</div>
-            <button id="preview-button" class="primary" type="button">预览移动</button>
-            <button id="execute-button" class="danger" type="button" disabled>执行批量移动</button>
+            <button id="preview-button" class="secondary" type="button">预览移动</button>
+            <button id="execute-button" class="primary" type="button" disabled>执行批量移动</button>
           </div>
         </div>
       </section>
