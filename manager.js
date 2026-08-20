@@ -154,7 +154,7 @@ const state = {
   expandedHistoryIds: new Set(),
   transactions: [],
   duplicates: [],
-  expandedDuplicateKeys: new Set(),
+  toggledDuplicateKeys: new Set(),
   stale: false,
   ignoreChangesUntil: 0,
   busy: false,
@@ -980,12 +980,6 @@ const DUPLICATE_RULE_LABELS = {
   identity: "同一项目或站点"
 };
 
-// 折叠的原因随规则不同，说清楚是哪种，免得对着一个两百条的组猜它为什么在这。
-const DUPLICATE_COLLAPSE_HINTS = {
-  title: "标题开头相同",
-  identity: "可能是平台站点"
-};
-
 // 书签的 url 是外部数据，可能是 javascript: 之类的东西。只有普通网页才渲染成
 // 可点的链接，其余降级成纯文本，免得在扩展页里点一下就执行了。
 function isOpenableUrl(url) {
@@ -1009,7 +1003,7 @@ function renderDuplicateRow(record, isEarliest) {
   }
 
   const tag = document.createElement("span");
-  tag.className = "duplicate-tag";
+  tag.className = `duplicate-tag${isEarliest ? " is-earliest" : ""}`;
   tag.textContent = isEarliest ? "最早" : "";
 
   const title = document.createElement("span");
@@ -1032,6 +1026,19 @@ function renderDuplicateRow(record, isEarliest) {
   return row;
 }
 
+function createDuplicateChevron(expanded) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  icon.classList.add("duplicate-chevron");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+
+  const path = document.createElementNS(namespace, "polyline");
+  path.setAttribute("points", expanded ? "18 15 12 9 6 15" : "6 9 12 15 18 9");
+  icon.append(path);
+  return icon;
+}
+
 function renderDuplicates() {
   const groups = state.duplicates;
   const involved = new Set(groups.flatMap((group) => group.records.map((record) => record.node.id))).size;
@@ -1050,13 +1057,19 @@ function renderDuplicates() {
   const fragment = document.createDocumentFragment();
   for (const group of groups) {
     const groupKey = `${group.rule}:${group.key}`;
-    const expanded = !group.collapsed || state.expandedDuplicateKeys.has(groupKey);
+    const expandedByDefault = !group.collapsed;
+    const expanded = state.toggledDuplicateKeys.has(groupKey) ? !expandedByDefault : expandedByDefault;
 
     const block = document.createElement("div");
-    block.className = "duplicate-group";
+    block.className = `duplicate-group${expanded ? " expanded" : ""}`;
 
-    const head = document.createElement("div");
+    const head = document.createElement("button");
+    head.type = "button";
     head.className = "duplicate-head";
+    head.setAttribute("aria-expanded", String(expanded));
+
+    const headLeft = document.createElement("span");
+    headLeft.className = "duplicate-head-left";
 
     const rule = document.createElement("span");
     rule.className = `duplicate-rule rule-${group.rule}`;
@@ -1071,37 +1084,30 @@ function renderDuplicates() {
     count.className = "tree-meta";
     count.textContent = `${group.records.length} 条`;
 
-    head.append(rule, key, count);
+    const headRight = document.createElement("span");
+    headRight.className = "duplicate-head-right";
 
-    if (group.collapsed) {
-      const hint = DUPLICATE_COLLAPSE_HINTS[group.rule];
-      if (hint) {
-        const note = document.createElement("span");
-        note.className = "duplicate-platform-hint";
-        note.textContent = hint;
-        head.append(note);
+    headLeft.append(rule, key);
+    headRight.append(count, createDuplicateChevron(expanded));
+    head.append(headLeft, headRight);
+    head.addEventListener("click", () => {
+      if (state.toggledDuplicateKeys.has(groupKey)) {
+        state.toggledDuplicateKeys.delete(groupKey);
+      } else {
+        state.toggledDuplicateKeys.add(groupKey);
       }
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "secondary";
-      toggle.textContent = expanded ? "收起" : "展开";
-      toggle.addEventListener("click", () => {
-        if (state.expandedDuplicateKeys.has(groupKey)) {
-          state.expandedDuplicateKeys.delete(groupKey);
-        } else {
-          state.expandedDuplicateKeys.add(groupKey);
-        }
-        renderDuplicates();
-      });
-      head.append(hint, toggle);
-    }
+      renderDuplicates();
+    });
 
     block.append(head);
 
     if (expanded) {
+      const items = document.createElement("div");
+      items.className = "duplicate-items";
       for (const [position, record] of group.records.entries()) {
-        block.append(renderDuplicateRow(record, position === 0));
+        items.append(renderDuplicateRow(record, position === 0));
       }
+      block.append(items);
     }
     fragment.append(block);
   }

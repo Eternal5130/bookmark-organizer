@@ -115,18 +115,21 @@
       </section>
 
       <section id="duplicates-panel" class="tab-panel">
-        <div class="section-toolbar">
+        <div class="section-toolbar duplicate-page-header">
           <div>
             <h2>重复书签</h2>
             <p id="duplicate-summary" class="muted">按网址、标题和「同一项目或站点」三条规则找出可疑的分组</p>
           </div>
         </div>
-        <p class="duplicate-legend muted">
-          这一页只用于查看，不会改动任何书签。规则放得比较松，请自行判断——
-          <span class="duplicate-rule rule-url">网址相同</span> 基本可以确定；
-          <span class="duplicate-rule rule-title">标题相同</span> 多半是换了域名的同一个站；
-          <span class="duplicate-rule rule-identity">同一项目或站点</span> 只是线索，同站的不同页面也会归到一起。
-        </p>
+        <div class="duplicate-legend" role="note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 11v5M12 8h.01"/></svg>
+          <span>
+            这一页只用于查看，不会改动任何书签。规则放得比较松，请自行判断——
+            <span class="duplicate-rule rule-url">网址相同</span> 基本可以确定；
+            <span class="duplicate-rule rule-title">标题相同</span> 多半是换了域名的同一个站；
+            <span class="duplicate-rule rule-identity">同一项目或站点</span> 只是线索，同站的不同页面也会归到一起。
+          </span>
+        </div>
         <div id="duplicate-view" class="duplicate-view" aria-label="重复书签分组"></div>
       </section>
 
