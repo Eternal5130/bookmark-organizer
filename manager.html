@@ -11,6 +11,16 @@
       <div class="header-left">
         <div class="brand-row">
           <h1>书签管理器</h1>
+          <div class="bridge-control-group">
+            <label class="bridge-switch" title="开启或关闭本地 AI 助手连接">
+              <input type="checkbox" id="bridge-enable-toggle" checked aria-label="开启或关闭本地 AI 助手连接">
+              <span class="bridge-slider"></span>
+            </label>
+            <div id="bridge-status" class="bridge-status disconnected" title="本地 AI 助手实时连接状态">
+              <span class="bridge-dot"></span>
+              <span class="bridge-label">AI 助手未连接</span>
+            </div>
+          </div>
         </div>
         <p id="sync-status" class="muted">正在读取 Edge 收藏夹</p>
       </div>

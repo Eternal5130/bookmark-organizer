@@ -36,8 +36,12 @@ import {
   isRetryableStatus,
   originOf
 } from "./src/providers.js";
+import { initBridgeClient } from "./src/bridge-client.js";
 
 const elements = {
+  bridgeStatus: document.querySelector("#bridge-status"),
+  bridgeLabel: document.querySelector("#bridge-status .bridge-label"),
+  bridgeToggle: document.querySelector("#bridge-enable-toggle"),
   syncStatus: document.querySelector("#sync-status"),
   rowLines: document.querySelector("#row-lines"),
   bookmarkCount: document.querySelector("#bookmark-count"),
@@ -1412,7 +1416,7 @@ function executeMoves() {
   });
 }
 
-async function undoTransaction(transaction) {
+async function undoTransaction(transaction, { bypassConfirm = false } = {}) {
   if (!transaction || state.busy) {
     return;
   }
@@ -1424,7 +1428,7 @@ async function undoTransaction(transaction) {
   }
   const when = new Date(transaction.startedAt).toLocaleString("zh-CN", { hour12: false });
   const what = transaction.kind === "ai-organize" ? "AI 整理" : "批量移动";
-  if (!window.confirm(`撤销 ${when} 的${what}？${transaction.totals?.bookmarks ?? 0} 条书签将退回原位置。`)) {
+  if (!bypassConfirm && !window.confirm(`撤销 ${when} 的${what}？${transaction.totals?.bookmarks ?? 0} 条书签将退回原位置。`)) {
     return;
   }
   setBusy(true, `正在撤销${what}`);
@@ -2677,7 +2681,8 @@ async function init() {
       "rowLines",
       "aiConfig",
       "aiInstructions",
-      "aiSession"
+      "aiSession",
+      "bridgeEnabled"
     ]);
     state.history = Array.isArray(stored.history) ? stored.history : [];
     state.transactions = readTransactions(stored);
@@ -2704,6 +2709,48 @@ async function init() {
     if (state.selectedIds.size) {
       showToast(`已恢复上次的 ${state.selectedIds.size} 条选择`);
     }
+
+    const bridgeEnabled = stored.bridgeEnabled !== false;
+    if (elements.bridgeToggle) {
+      elements.bridgeToggle.checked = bridgeEnabled;
+    }
+    const bridgeHandle = initBridgeClient({
+      initialEnabled: bridgeEnabled,
+      onStatusChange: ({ connected, enabled }) => {
+        if (elements.bridgeStatus) {
+          if (!enabled) {
+            elements.bridgeStatus.className = "bridge-status disabled";
+            if (elements.bridgeLabel) elements.bridgeLabel.textContent = "AI 助手已关闭";
+          } else if (connected) {
+            elements.bridgeStatus.className = "bridge-status connected";
+            if (elements.bridgeLabel) elements.bridgeLabel.textContent = "AI 助手已连接";
+          } else {
+            elements.bridgeStatus.className = "bridge-status disconnected";
+            if (elements.bridgeLabel) elements.bridgeLabel.textContent = "AI 助手未连接";
+          }
+        }
+        if (elements.bridgeToggle) {
+          elements.bridgeToggle.checked = enabled;
+        }
+      },
+      executePlan,
+      undoTransaction,
+      undoTarget,
+      downloadBackup,
+      refreshBookmarks,
+      showToast
+    });
+
+    elements.bridgeToggle?.addEventListener("change", (event) => {
+      const enabled = event.target.checked;
+      chrome.storage.local.set({ bridgeEnabled: enabled }).catch(() => {});
+      bridgeHandle.setEnabled(enabled);
+      if (!enabled) {
+        showToast("已关闭本地 AI 助手连接", "normal");
+      } else {
+        showToast("正在连接本地 AI 助手...", "normal");
+      }
+    });
   } catch (error) {
     elements.syncStatus.textContent = "无法读取 Edge 收藏夹";
     showToast(`初始化失败：${error.message}`, "error");

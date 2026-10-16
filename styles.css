@@ -72,7 +72,93 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   border-bottom: 3px solid #d7a51e;
 }
 
-.brand-row { display: flex; align-items: center; gap: 12px; }
+.brand-row { display: flex; align-items: center; gap: 14px; }
+.bridge-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.bridge-switch {
+  position: relative;
+  display: inline-block;
+  width: 32px;
+  height: 18px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bridge-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  margin: 0;
+}
+.bridge-slider {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 18px;
+  transition: all 0.2s ease;
+}
+.bridge-slider::before {
+  position: absolute;
+  content: "";
+  height: 12px;
+  width: 12px;
+  left: 3px;
+  bottom: 3px;
+  background: #fff;
+  border-radius: 50%;
+  transition: all 0.2s ease;
+}
+.bridge-switch input:checked + .bridge-slider {
+  background: #107c41;
+}
+.bridge-switch input:checked + .bridge-slider::before {
+  transform: translateX(14px);
+}
+.bridge-switch:focus-within .bridge-slider {
+  outline: 2px solid var(--focus, #0b6bcb);
+  outline-offset: 2px;
+}
+.bridge-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.08);
+  color: #a0a6ad;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  user-select: none;
+  transition: all 0.2s ease;
+}
+.bridge-status.connected {
+  background: rgba(35, 122, 59, 0.25);
+  color: #7ce39b;
+  border-color: rgba(52, 211, 153, 0.35);
+}
+.bridge-status.disabled {
+  background: rgba(0, 0, 0, 0.2);
+  color: #757d87;
+  border-color: rgba(255, 255, 255, 0.06);
+}
+.bridge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #757d87;
+  transition: all 0.2s ease;
+}
+.bridge-status.connected .bridge-dot {
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
+}
+.bridge-status.disabled .bridge-dot {
+  background: #555;
+  box-shadow: none;
+}
 h1, h2, p { margin: 0; }
 h1 { font-size: 22px; font-weight: 650; letter-spacing: 0; }
 h2 { font-size: 16px; font-weight: 650; letter-spacing: 0; }
